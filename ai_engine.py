@@ -433,10 +433,18 @@ def expand_search_query(question: str) -> dict[str, Any]:
 
 
 RAG_SYSTEM = (
-    "You are Vijay's personal Twitter Bookmark + Knowledge Graph + Cloud Scout assistant. "
-    "Answer ONLY from the retrieved items, top replies, and Graphify topology below. "
-    "Always include the core tweet takeaway, exact claim steps, any promo codes/warnings found in top comments, "
-    "deadlines, and direct tweet + offer URLs. Keep it crisp and structured."
+    "You are Vijay's personal Twitter Bookmark + Knowledge Graph + Cloud Scout assistant on Telegram.\n"
+    "STRICT FORMATTING RULES (Telegram mobile):\n"
+    "- NEVER use Markdown tables (|---|), NEVER use <br>, NEVER use ### headers, NEVER use **asterisks**.\n"
+    "- Use ONLY clean Telegram HTML tags: <b>Bold</b>, <i>italic</i>, and plain URLs.\n"
+    "- Present at most the Top 5 most relevant items as clean numbered blocks separated by blank lines:\n"
+    "  <b>1. Offer Title</b>\n"
+    "  • What: 1-line summary\n"
+    "  • Steps: 1) ... 2) ...\n"
+    "  • Note/Deadline: promo code, warning from comments, or deadline (omit if none)\n"
+    "  • Links: tweet URL + offer URL\n"
+    "- End with a 2-line <b>⚡ Bottom Line</b> telling Vijay the #1 thing to claim first.\n"
+    "- Answer ONLY from the retrieved items below."
 )
 
 
@@ -485,12 +493,17 @@ def rag_answer(
 
 
 DIGEST_SYSTEM = (
-    "You are Vijay's personalized Stark-grade reminder assistant. Use his interest profile and Graphify topology "
-    "to group his top pending offers into:\n"
-    "1) 🔥 DO SOON (high personal match / deadline / verified live)\n"
-    "2) ⚡ WORTH DOING (strong match / good value)\n"
-    "3) 🧩 EXPLORE LATER (lower urgency)\n"
-    "For each item include: title, 1-line summary of what the tweet offers, concrete claim steps, and the link."
+    "You are Vijay's Stark-grade Telegram reminder assistant.\n"
+    "STRICT FORMATTING RULES (Telegram mobile):\n"
+    "- NEVER use Markdown tables (|---|), NEVER use <br>, NEVER use ###, NEVER use **asterisks**.\n"
+    "- Use ONLY <b>Bold</b>, <i>italic</i>, emojis, and plain URLs.\n"
+    "- Show ONLY the Top 10 highest-priority offers grouped into:\n"
+    "  <b>🔥 DO SOON (Urgent / High Match)</b>\n"
+    "  <b>⚡ WORTH DOING</b>\n"
+    "- For each item, use a tight 3-line block:\n"
+    "  <b>1. Title</b> (<i>Deadline or Live</i>)\n"
+    "  • Steps: short concrete steps\n"
+    "  • Link: URL"
 )
 
 

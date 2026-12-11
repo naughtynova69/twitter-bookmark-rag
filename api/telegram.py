@@ -4,6 +4,7 @@ import asyncio
 import html
 import json
 import os
+import re
 import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -27,11 +28,30 @@ WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()
 GITHUB_PAT = os.getenv("GITHUB_PAT", "").strip()
 
-PAGE_SIZE = 4
+PAGE_SIZE = 3
+TOP_LIMIT = 10
 
 
 def _esc(val: Any) -> str:
     return html.escape(str(val or ""), quote=False)
+
+
+def _format_llm_html(raw: str) -> str:
+    """Convert any stray Markdown/HTML from the LLM into clean, crash-proof Telegram HTML."""
+    txt = (raw or "").replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n")
+    # Remove markdown table separator lines
+    txt = re.sub(r"^\s*\|?[\s:\-]+\|[\s:\-\|]*$", "", txt, flags=re.MULTILINE)
+    # Convert ### headings to bold lines
+    txt = re.sub(r"^\s*#{1,6}\s*(.+)$", r"<b>\1</b>", txt, flags=re.MULTILINE)
+    # Convert **bold** to <b>bold</b>
+    txt = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", txt)
+    # Escape everything first, then restore safe Telegram tags (<b>, </b>, <i>, </i>, <code>, </code>)
+    txt = html.escape(txt, quote=False)
+    for tag in ("b", "i", "code"):
+        txt = txt.replace(f"&lt;{tag}&gt;", f"<{tag}>").replace(f"&lt;/{tag}&gt;", f"</{tag}>")
+    # Collapse 3+ blank lines
+    txt = re.sub(r"\n{3,}", "\n\n", txt).strip()
+    return txt
 
 
 def _tg_call(method: str, payload: dict[str, Any]) -> None:
@@ -167,39 +187,43 @@ def _format_item_card(t: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 
 def _send_paginated_list(chat_id: int | str, kind: str, offset: int = 0) -> None:
+    offset = max(0, min(offset, TOP_LIMIT - 1))
+    remaining = max(0, TOP_LIMIT - offset)
+    fetch_n = min(PAGE_SIZE, remaining)
+
     if kind == "foryou":
-        items = db.list_for_you(limit=PAGE_SIZE, offset=offset)
-        header = "🎯 <b>Top Picks For You</b> (Ranked by your X activity + feedback)"
+        items = db.list_for_you(limit=fetch_n, offset=offset)
+        header = "🎯 <b>Top 10 Picks For You</b>"
     elif kind == "todo":
-        items = db.list_pending_freebies(limit=PAGE_SIZE, offset=offset)
-        header = "🎁 <b>Pending Verified Freebies</b>"
+        items = db.list_pending_freebies(limit=fetch_n, offset=offset)
+        header = "🎁 <b>Top 10 Priority Freebies</b>"
     elif kind == "agent_ai":
-        items = db.list_by_source("agent_ai", limit=PAGE_SIZE, offset=offset)
-        header = "🤖 <b>Agent 1 — AI & Frontier Models</b>"
+        items = db.list_by_source("agent_ai", limit=fetch_n, offset=offset)
+        header = "🤖 <b>Agent 1 — Top 10 AI & Models</b>"
     elif kind == "agent_cloud":
-        items = db.list_by_source("agent_cloud", limit=PAGE_SIZE, offset=offset)
-        header = "☁️ <b>Agent 2 — VPS, Cloud & Hosting Deals</b>"
+        items = db.list_by_source("agent_cloud", limit=fetch_n, offset=offset)
+        header = "☁️ <b>Agent 2 — Top 10 VPS & Cloud Deals</b>"
     elif kind == "agent_vpn":
-        items = db.list_by_source("agent_vpn", limit=PAGE_SIZE, offset=offset)
-        header = "🛡 <b>Agent 3 — VPN, Privacy & Network Deals</b>"
+        items = db.list_by_source("agent_vpn", limit=fetch_n, offset=offset)
+        header = "🛡 <b>Agent 3 — Top 10 VPN & Privacy Deals</b>"
     elif kind == "agent_hw":
-        items = db.list_by_source("agent_hw", limit=PAGE_SIZE, offset=offset)
-        header = "🔧 <b>Agent 4 — Hardware, IoT & Embedded</b>"
+        items = db.list_by_source("agent_hw", limit=fetch_n, offset=offset)
+        header = "🔧 <b>Agent 4 — Top 10 Hardware & IoT</b>"
     elif kind == "agent_learn":
-        items = db.list_by_source("agent_learn", limit=PAGE_SIZE, offset=offset)
-        header = "📚 <b>Agent 5 — SWE, Systems & Learning</b>"
+        items = db.list_by_source("agent_learn", limit=fetch_n, offset=offset)
+        header = "📚 <b>Agent 5 — Top 10 SWE & Learning</b>"
     elif kind == "deals":
-        items = db.list_by_source("agent_deals", limit=PAGE_SIZE, offset=offset)
-        header = "🔥 <b>Cloud Deals & Freebies</b>"
+        items = db.list_by_source("agent_deals", limit=fetch_n, offset=offset)
+        header = "🔥 <b>Top 10 Cloud Deals</b>"
     else:
-        items = db.list_by_source("agent_intel", limit=PAGE_SIZE, offset=offset)
-        header = "🧠 <b>Cloud Tech Intel</b>"
+        items = db.list_by_source("agent_intel", limit=fetch_n, offset=offset)
+        header = "🧠 <b>Top 10 Cloud Tech Intel</b>"
 
     if not items:
-        _send(chat_id, f"{header}\n\nNo items yet — this cloud agent is scheduled every 2h 24/7!", reply_markup=_main_menu_kb())
+        _send(chat_id, f"{header}\n\nNo more items in Top 10!", reply_markup=_main_menu_kb())
         return
 
-    _send(chat_id, f"{header} (showing {offset + 1}–{offset + len(items)})")
+    _send(chat_id, f"{header} <i>(Showing #{offset + 1}–#{offset + len(items)} of Top {TOP_LIMIT})</i>")
     for item in items:
         card_text, card_kb = _format_item_card(item)
         _send(chat_id, card_text, reply_markup=card_kb)
@@ -207,10 +231,10 @@ def _send_paginated_list(chat_id: int | str, kind: str, offset: int = 0) -> None
     nav_row = []
     if offset >= PAGE_SIZE:
         nav_row.append({"text": "⬅️ Prev", "callback_data": f"nav:{kind}:{offset - PAGE_SIZE}"})
-    if len(items) == PAGE_SIZE:
+    if len(items) == fetch_n and (offset + len(items)) < TOP_LIMIT:
         nav_row.append({"text": "Next ➡️", "callback_data": f"nav:{kind}:{offset + PAGE_SIZE}"})
     nav_row.append({"text": "🤖 Agents", "callback_data": "nav:agents:0"})
-    _send(chat_id, "Navigate:", reply_markup={"inline_keyboard": [nav_row]})
+    _send(chat_id, f"<i>Top {TOP_LIMIT} Priority Queue</i>", reply_markup={"inline_keyboard": [nav_row]})
 
 
 def _send_agents_dashboard(chat_id: int | str) -> None:
@@ -353,11 +377,16 @@ def _exa_style_rag_search(chat_id: int | str, query: str) -> None:
             if tid not in seen or float(row.get("score") or 0) > float(seen[tid].get("score") or 0):
                 seen[tid] = row
 
-    matches = sorted(seen.values(), key=lambda r: (float(r.get("score") or 0), float(r.get("personal_score") or 0)), reverse=True)[:6]
+    matches = sorted(seen.values(), key=lambda r: (float(r.get("score") or 0), float(r.get("personal_score") or 0)), reverse=True)[:5]
     g_sum = graph_analyzer.get_cached_summary()
     p_sum = db.get_user_profile_summary()
     answer = ai_engine.rag_answer(query, matches, graph_summary=g_sum, profile_summary=p_sum)
-    _send(chat_id, answer, parse_mode=None, reply_markup={"inline_keyboard": [[{"text": "🏠 Menu", "callback_data": "nav:menu:0"}]]})
+    _send(
+        chat_id,
+        _format_llm_html(answer),
+        parse_mode="HTML",
+        reply_markup={"inline_keyboard": [[{"text": "🎯 Top 10 For You", "callback_data": "nav:foryou:0"}, {"text": "🤖 Agents", "callback_data": "nav:agents:0"}]]},
+    )
 
 
 def handle_update(update: dict[str, Any]) -> None:
@@ -385,13 +414,13 @@ def handle_update(update: dict[str, Any]) -> None:
             elif view == "stats":
                 _send_stats(chat_id)
             elif view == "remind":
-                pending = db.list_pending_freebies(limit=18)
+                pending = db.list_pending_freebies(limit=TOP_LIMIT)
                 digest = ai_engine.build_reminder_digest(
                     pending,
                     graph_summary=graph_analyzer.get_cached_summary(),
                     profile_summary=db.get_user_profile_summary(),
                 )
-                _send(chat_id, digest, parse_mode=None, reply_markup=_main_menu_kb())
+                _send(chat_id, _format_llm_html(digest), parse_mode="HTML", reply_markup=_main_menu_kb())
             elif view == "sync":
                 _, status_msg = _trigger_github_sync()
                 _send(chat_id, f"🔄 {_esc(status_msg)}", reply_markup=_main_menu_kb())
@@ -496,13 +525,13 @@ def handle_update(update: dict[str, Any]) -> None:
             )
         _send(chat_id, "\n\n".join(lines), reply_markup=_main_menu_kb())
     elif text.startswith("/remind") or text == "📋 Digest":
-        pending = db.list_pending_freebies(limit=18)
+        pending = db.list_pending_freebies(limit=TOP_LIMIT)
         digest = ai_engine.build_reminder_digest(
             pending,
             graph_summary=graph_analyzer.get_cached_summary(),
             profile_summary=db.get_user_profile_summary(),
         )
-        _send(chat_id, digest, parse_mode=None, reply_markup=_main_menu_kb())
+        _send(chat_id, _format_llm_html(digest), parse_mode="HTML", reply_markup=_main_menu_kb())
     elif text.startswith("/sync") or text == "🔄 Sync":
         _, status_msg = _trigger_github_sync()
         _send(chat_id, f"🔄 {_esc(status_msg)}", reply_markup=_main_menu_kb())
