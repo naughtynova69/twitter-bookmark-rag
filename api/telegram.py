@@ -953,7 +953,17 @@ def handle_update(update: dict[str, Any]) -> None:
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        body = json.dumps({"ok": True, "service": "twitter-bookmark-rag"}).encode("utf-8")
+        # Support exact 30-minute cloud cron nudges via GET /api/telegram?cron=nudge
+        if "cron=nudge" in (self.path or "") and settings.TELEGRAM_CHAT_ID:
+            item = db.pop_next_nudge_freebie()
+            if item:
+                card_text, card_kb = _format_item_card(item)
+                _send(settings.TELEGRAM_CHAT_ID, f"⏰ <b>Jarvis 30-Min Reminder, Sir:</b>\n\n{card_text}", reply_markup=card_kb)
+                body = json.dumps({"ok": True, "nudged": item["tweet_id"]}).encode("utf-8")
+            else:
+                body = json.dumps({"ok": True, "nudged": None}).encode("utf-8")
+        else:
+            body = json.dumps({"ok": True, "service": "twitter-bookmark-rag"}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

@@ -318,6 +318,14 @@ async def send_digest() -> str:
     return digest
 
 
+async def send_nudge() -> bool:
+    """Send 1 crisp, rotating high-priority freebie reminder card every 30 minutes."""
+    item = db.pop_next_nudge_freebie()
+    if not item:
+        return False
+    return await send_telegram_alert(item)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync X/Twitter bookmarks into Neon RAG DB")
     parser.add_argument("--backfill", type=int, default=1, help="Number of bookmark pages to fetch (default: 1)")
@@ -325,7 +333,13 @@ def main() -> None:
     parser.add_argument("--enrich-comments", type=int, default=0, help="Backfill top comments on N existing bookmarks")
     parser.add_argument("--no-notify", action="store_true", help="Skip sending Telegram alerts during sync")
     parser.add_argument("--digest", action="store_true", help="Send a reminder digest of pending freebies")
+    parser.add_argument("--nudge", action="store_true", help="Send 1 rotating high-priority 30-min reminder card")
     args = parser.parse_args()
+
+    if args.nudge:
+        ok = asyncio.run(send_nudge())
+        print(f"[nudge] sent={ok}")
+        return
 
     if args.enrich_comments > 0:
         n = asyncio.run(enrich_missing_comments(limit=args.enrich_comments))

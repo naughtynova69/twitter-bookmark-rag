@@ -257,6 +257,32 @@ def list_bookmarks_needing_comments(limit: int = 25) -> list[dict[str, Any]]:
         ).fetchall()
 
 
+def pop_next_nudge_freebie() -> dict[str, Any] | None:
+    """Pick 1 highest-priority pending freebie that hasn't been reminded recently, and stamp last_reminded_at."""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
+                   deadline, priority, status, live_status, page_summary, top_comments,
+                   personal_score, worthwhile_score, source, category, tweet_url, urls, bookmarked_at
+            FROM bookmarks
+            WHERE is_freebie = TRUE AND status = 'todo' AND live_status <> 'expired'
+            ORDER BY
+                COALESCE(last_reminded_at, '1970-01-01'::timestamptz) ASC,
+                personal_score DESC,
+                CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
+            LIMIT 1;
+            """
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE bookmarks SET last_reminded_at = NOW() WHERE tweet_id = %s",
+                (row["tweet_id"],),
+            )
+            conn.commit()
+        return row
+
+
 def list_pending_freebies(limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
     sql = """
     SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
