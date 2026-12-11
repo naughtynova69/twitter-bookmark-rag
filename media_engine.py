@@ -73,6 +73,22 @@ def analyze_image(img_bytes: bytes, caption: str = "") -> dict[str, str]:
         except Exception:
             raw = ""
 
+    if not raw and settings.NVIDIA_NIM_API_KEY:
+        t_nim = time.perf_counter()
+        try:
+            r = httpx.post(
+                f"{settings.NVIDIA_NIM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.NVIDIA_NIM_API_KEY}"},
+                json={"model": settings.NVIDIA_NIM_FAST_MODEL, "max_tokens": 500, "temperature": 0.1, "messages": messages},
+                timeout=25.0,
+            )
+            r.raise_for_status()
+            raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            if raw:
+                jarvis_fast.record_api_call("nvidia_nim", settings.NVIDIA_NIM_FAST_MODEL, latency_ms=int((time.perf_counter() - t_nim) * 1000))
+        except Exception:
+            raw = ""
+
     if not raw and settings.REQUESTY_API_KEY:
         allowed, _ = jarvis_fast.can_use_requesty(interactive=True)
         if allowed:
