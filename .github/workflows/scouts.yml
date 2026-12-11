@@ -48,11 +48,14 @@ jobs:
           LLM_FAST_MODEL: openai/gpt-oss-20b
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
           SCOUT_COOKIES_JSON: ${{ secrets.SCOUT_COOKIES_JSON }}
           VERIFY_OFFER_PAGES: 'true'
         run: |
           python scout_agents.py --agent "${{ inputs.agent || 'all' }}"
-          python sync_bookmarks.py --enrich-comments 15
+          python sync_bookmarks.py --enrich-comments 10
           python graph_analyzer.py
           python profile_engine.py
+          python evolution_engine.py

@@ -19,7 +19,9 @@ if ROOT not in sys.path:
 import ai_engine
 import browser_inspector
 import db
+import evolution_engine
 import graph_analyzer
+import orchestrator
 import profile_engine
 from config import settings
 
@@ -270,9 +272,13 @@ def _send_agents_dashboard(chat_id: int | str) -> None:
             meta = "🟡 STARTING (first 24/7 run queued)"
         lines.append(f"{emoji} <b>{name}</b> ({cmd})\n   {meta}")
 
+    evo = evolution_engine.get_evolution_stats()
     lines.append(
         f"\n⚙️ <b>Core Engines:</b>\n"
-        f"• 🔖 Bookmark Sync: <b>{s['bookmarks_total']}</b> synced (15m cron + 9AM IST digest)\n"
+        f"• 🧠 Orchestrator: <i>{_esc(orchestrator.orchestrator_status())}</i>\n"
+        f"• 🧬 Self-Evolution: <b>{evo['active_strategies']}</b> active / {evo['pruned_strategies']} pruned (top reward: {evo['top_reward']})\n"
+        f"• 🌐 Public Feeds: HN + GitHub + Reddit + Dev.to + LowEndBox + Jina\n"
+        f"• 🔖 Bookmark Sync: <b>{s['bookmarks_total']}</b> synced (30m safe cron + 9AM IST digest)\n"
         f"• 🕸 Graphify DB Map: <b>{s['kg_entities']}</b> entities / <b>{s['kg_edges']}</b> edges\n"
         f"• 💬 Comments Enriched: <b>{s['with_comments']}</b> items"
     )

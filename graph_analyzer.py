@@ -47,17 +47,24 @@ def build_graph_analysis(export_local: bool = False) -> dict[str, Any]:
                 adj[a][b] += 1
                 adj[b][a] += 1
 
-    # 1. God Nodes (top hub entities)
-    god_nodes = [
-        {
-            "id": eid,
-            "name": ent_by_id[eid]["name"],
-            "type": ent_by_id[eid]["entity_type"],
-            "degree": deg,
-            "top_relation": ent_rels[eid].most_common(1)[0][0] if ent_rels[eid] else "MENTIONS",
-        }
-        for eid, deg in ent_degree.most_common(12)
-    ]
+    # 1. God Nodes (deduplicated by norm_name so 'Google' platform + concept never appear twice!)
+    merged_gods: dict[str, dict[str, Any]] = {}
+    for eid, deg in ent_degree.most_common(40):
+        e = ent_by_id[eid]
+        norm = e["norm_name"]
+        if norm in ("unknown", "none", "null", ""):
+            continue
+        if norm in merged_gods:
+            merged_gods[norm]["degree"] += deg
+        else:
+            merged_gods[norm] = {
+                "id": eid,
+                "name": e["name"],
+                "type": e["entity_type"],
+                "degree": deg,
+                "top_relation": ent_rels[eid].most_common(1)[0][0] if ent_rels[eid] else "MENTIONS",
+            }
+    god_nodes = sorted(merged_gods.values(), key=lambda g: -g["degree"])[:12]
 
     # 2. Community Detection (deterministic weighted Label Propagation)
     labels = {eid: eid for eid in ent_by_id if ent_degree[eid] > 0}

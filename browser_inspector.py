@@ -118,10 +118,29 @@ async def _playwright_fetch(url: str) -> tuple[str | None, str, bool]:
             await ctx.close()
 
 
+async def _jina_reader_fetch(url: str) -> str | None:
+    """Stage 1.5 ($0, zero-login): r.jina.ai converts JS/SPA pages to clean token-minimal Markdown."""
+    try:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            resp = await client.get(
+                f"https://r.jina.ai/{url}",
+                headers={"Accept": "text/plain", "X-Return-Format": "text"},
+            )
+            if resp.status_code == 200:
+                cleaned = re.sub(r"\s+", " ", resp.text or "").strip()
+                if len(cleaned) >= 200 and not _looks_gated(cleaned):
+                    return cleaned[:2600]
+    except Exception:
+        pass
+    return None
+
+
 async def inspect_url(url: str, offer_title: str) -> dict[str, Any]:
-    """Two-stage inspect + Groq LLM verification of a freebie offer URL."""
+    """Three-stage inspect (fast HTTP -> Jina Reader Markdown -> Playwright) + Groq verification."""
     text, final_url = await _fast_http_fetch(url)
     gated = False
+    if not text:
+        text = await _jina_reader_fetch(final_url)
     if not text:
         text, final_url, gated = await _playwright_fetch(final_url)
 

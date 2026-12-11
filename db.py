@@ -43,6 +43,18 @@ def get_existing_tweet_ids(tweet_ids: list[str]) -> set[str]:
         return {r["tweet_id"] for r in rows}
 
 
+def get_existing_canonical_urls(urls: list[str]) -> set[str]:
+    clean = [u for u in urls if u]
+    if not clean:
+        return set()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT canonical_url FROM bookmarks WHERE canonical_url = ANY(%s)",
+            (clean,),
+        ).fetchall()
+        return {r["canonical_url"] for r in rows if r.get("canonical_url")}
+
+
 def _upsert_kg_triples(conn: psycopg.Connection, tweet_id: str, triples: list[tuple[str, str]]) -> None:
     if not triples:
         return
@@ -79,7 +91,7 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         tweet_id, author_handle, author_name, text, tweet_url, urls, created_at,
         is_freebie, category, offer_title, offer_summary, action_steps, deadline,
         priority, status, notified, live_status, page_summary, verified_at,
-        source, worthwhile_score, top_comments, personal_score, embedding
+        source, worthwhile_score, top_comments, personal_score, canonical_url, embedding
     ) VALUES (
         %(tweet_id)s, %(author_handle)s, %(author_name)s, %(text)s, %(tweet_url)s,
         %(urls)s::jsonb, %(created_at)s,
@@ -87,7 +99,7 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         %(action_steps)s::jsonb, %(deadline)s,
         %(priority)s, %(status)s, %(notified)s, %(live_status)s, %(page_summary)s,
         %(verified_at)s, %(source)s, %(worthwhile_score)s, %(top_comments)s::jsonb,
-        %(personal_score)s, %(embedding)s::vector
+        %(personal_score)s, %(canonical_url)s, %(embedding)s::vector
     )
     ON CONFLICT (tweet_id) DO UPDATE SET
         text = EXCLUDED.text,
@@ -130,6 +142,7 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         "worthwhile_score": int(item.get("worthwhile_score", 7)),
         "top_comments": json.dumps(item.get("top_comments") or []),
         "personal_score": float(item.get("personal_score", 5.0)),
+        "canonical_url": item.get("canonical_url"),
         "embedding": format_vector(item.get("embedding")),
     }
     kg_triples = item.get("kg_triples") or []
