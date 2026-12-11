@@ -38,15 +38,16 @@ def is_spam(text: str) -> bool:
     return any(term in low for term in SPAM_TERMS)
 
 
-async def fetch_hn(query: str, limit: int = 5) -> list[dict[str, Any]]:
+async def fetch_hn(query: str, limit: int = 5, since_hours: int | None = None) -> list[dict[str, Any]]:
     """Source 1: Official Hacker News Algolia API ($0, zero login, zero CAPTCHA)."""
     items: list[dict[str, Any]] = []
     try:
+        params: dict[str, Any] = {"query": query, "tags": "story", "hitsPerPage": limit}
+        if since_hours:
+            cutoff = int((datetime.now(timezone.utc) - timedelta(hours=since_hours)).timestamp())
+            params["numericFilters"] = f"created_at_i>{cutoff}"
         async with httpx.AsyncClient(timeout=10.0, headers=HEADERS) as hc:
-            r = await hc.get(
-                "https://hn.algolia.com/api/v1/search_by_date",
-                params={"query": query, "tags": "story", "hitsPerPage": limit},
-            )
+            r = await hc.get("https://hn.algolia.com/api/v1/search_by_date", params=params)
             if r.status_code != 200:
                 return items
             for hit in r.json().get("hits") or []:

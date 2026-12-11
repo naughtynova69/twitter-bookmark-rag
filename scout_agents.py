@@ -121,8 +121,12 @@ async def _fetch_x_gentle(client: Any, query: str, count: int = 10) -> list[dict
         return []
     out: list[dict[str, Any]] = []
     try:
+        from datetime import datetime, timedelta, timezone
+
         await asyncio.sleep(random.uniform(6.0, 10.0))
-        results = await client.search_tweet(query, product="Top", count=count)
+        since_date = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%d")
+        fresh_query = f"{query} since:{since_date}" if "since:" not in query else query
+        results = await client.search_tweet(fresh_query, product="Latest", count=count)
         for t in results or []:
             tid = str(getattr(t, "id", ""))
             if not tid:

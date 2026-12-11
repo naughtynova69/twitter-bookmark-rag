@@ -457,14 +457,32 @@ RAG_SYSTEM = (
 )
 
 
+def _format_age(ts: Any) -> str:
+    from datetime import datetime, timezone
+
+    if not isinstance(ts, datetime):
+        return "recent"
+    now = datetime.now(timezone.utc)
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    hrs = max(0, int((now - ts).total_seconds() // 3600))
+    if hrs < 1:
+        return "just now"
+    if hrs < 24:
+        return f"{hrs}h ago"
+    return f"{hrs // 24}d ago"
+
+
 def rag_answer(
     question: str,
     bookmarks: list[dict[str, Any]],
     graph_summary: str = "",
     profile_summary: str = "",
 ) -> str:
+    from datetime import datetime, timezone
+
     if not bookmarks:
-        return "No matching bookmarks or scout finds yet. Try /sync or a broader query!"
+        return "My apologies, Sir — I found no matching items in that timeframe. Try /web for live results!"
 
     blocks = []
     for idx, b in enumerate(bookmarks[:6], 1):
@@ -474,8 +492,9 @@ def rag_answer(
         comm_str = " | ".join(
             f"@{c.get('author','?')}: {_compact_text(c.get('text',''), 120)}" for c in comments[:2]
         )
+        age = _format_age(b.get("created_at") or b.get("bookmarked_at"))
         blocks.append(
-            f"[{idx}] @{b['author_handle']} ({b.get('source','bookmark')}|{b['status']}|{b['priority']}|live:{b.get('live_status','?')}) "
+            f"[{idx}] @{b['author_handle']} | Posted: {age} ({b.get('source','bookmark')}|{b['status']}|live:{b.get('live_status','?')}) "
             f"{b.get('offer_title') or ''}\n"
             f"Tweet: {_compact_text(b['text'], 340)}\n"
             + (f"TopComments: {comm_str}\n" if comm_str else "")
@@ -486,7 +505,8 @@ def rag_answer(
             + f"URL: {b['tweet_url']}"
         )
 
-    header = ""
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    header = f"Current Time: {now_str}\n"
     if graph_summary:
         header += f"{graph_summary}\n\n"
     if profile_summary:
@@ -494,7 +514,7 @@ def rag_answer(
 
     return _chat(
         RAG_SYSTEM,
-        f"{header}Q: {question}\n\nRetrieved Items:\n" + "\n\n".join(blocks),
+        f"{header}Q: {question}\n\nRetrieved Items (always mention how fresh each item is, e.g. '3h ago'):\n" + "\n\n".join(blocks),
         tier="smart",
         temperature=0.25,
         max_tokens=1100,

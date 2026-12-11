@@ -533,14 +533,11 @@ def search_bookmarks(
     limit: int = 8,
     only_freebies: bool = False,
     only_bookmarks: bool = False,
+    since_hours: int | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Single-query 4-Signal Reciprocal Rank Fusion (RRF) Hybrid + Knowledge Graph Search:
-      1) BM25-style Full-Text Search (ts_rank_cd)
-      2) Trigram Fuzzy Search (word_similarity on title + text)
-      3) 1-Hop Knowledge Graph Entity Traversal (kg_entities -> kg_edges -> bookmarks)
-      4) Dense Semantic Vector Search (pgvector cosine, when embedding is supplied)
-    Each returned bookmark also includes its attached `kg_facts` array.
+    Single-query 4-Signal Reciprocal Rank Fusion (RRF) Hybrid + Knowledge Graph Search
+    with time-decay recency boost and optional strict `since_hours` (e.g. 24h for 'latest').
     """
     vec_str = format_vector(query_embedding)
     extra_parts = []
@@ -548,8 +545,16 @@ def search_bookmarks(
         extra_parts.append("AND is_freebie = TRUE")
     if only_bookmarks:
         extra_parts.append("AND source = 'bookmark'")
+    if since_hours is not None:
+        extra_parts.append("AND COALESCE(created_at, bookmarked_at) >= NOW() - make_interval(hours => %(since_hours)s)")
     freebie_clause = " ".join(extra_parts)
-    b_clause = freebie_clause.replace("is_freebie", "b.is_freebie").replace("source", "b.source")
+    b_clause = (
+        freebie_clause
+        .replace("is_freebie", "b.is_freebie")
+        .replace("source", "b.source")
+        .replace("created_at", "b.created_at")
+        .replace("bookmarked_at", "b.bookmarked_at")
+    )
 
     vec_cte = (
         f"""
@@ -624,8 +629,11 @@ def search_bookmarks(
            b.is_freebie, b.category, b.offer_title, b.offer_summary,
            b.action_steps, b.deadline, b.priority, b.status,
            b.live_status, b.page_summary, b.top_comments, b.personal_score,
-           b.source, b.bookmarked_at,
-           f.rrf_score AS score,
+           b.source, b.created_at, b.bookmarked_at,
+           (
+             f.rrf_score
+             + (0.006 / (1.0 + GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - COALESCE(b.created_at, b.bookmarked_at))) / 86400.0)))
+           ) AS score,
            COALESCE(
                (SELECT json_agg(e.relation || ':' || n.name)
                 FROM kg_edges e
@@ -635,21 +643,22 @@ def search_bookmarks(
            ) AS kg_facts
     FROM fused f
     JOIN bookmarks b ON b.tweet_id = f.tweet_id
-    ORDER BY f.rrf_score DESC, b.bookmarked_at DESC
+    ORDER BY score DESC, COALESCE(b.created_at, b.bookmarked_at) DESC
     LIMIT %(limit)s;
     """
-    params = {"q": query, "like": f"%{query}%", "vec": vec_str, "limit": limit}
+    params = {"q": query, "like": f"%{query}%", "vec": vec_str, "limit": limit, "since_hours": since_hours}
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
         if rows:
             return rows
-        # Fallback: return most recent bookmarks so RAG never returns empty context
+        # Fallback: return most recent items within the same window
         return conn.execute(
             f"""
             SELECT b.tweet_id, b.author_handle, b.text, b.tweet_url, b.urls,
                    b.is_freebie, b.category, b.offer_title, b.offer_summary,
                    b.action_steps, b.deadline, b.priority, b.status,
-                   b.live_status, b.page_summary, b.bookmarked_at,
+                   b.live_status, b.page_summary, b.top_comments, b.personal_score,
+                   b.source, b.created_at, b.bookmarked_at,
                    0.0 AS score,
                    COALESCE(
                        (SELECT json_agg(e.relation || ':' || n.name)
@@ -659,11 +668,11 @@ def search_bookmarks(
                        '[]'::json
                    ) AS kg_facts
             FROM bookmarks b
-            WHERE TRUE {freebie_clause}
-            ORDER BY b.bookmarked_at DESC
-            LIMIT %s;
+            WHERE TRUE {b_clause}
+            ORDER BY COALESCE(b.created_at, b.bookmarked_at) DESC
+            LIMIT %(limit)s;
             """,
-            (limit,),
+            params,
         ).fetchall()
 
 

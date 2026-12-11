@@ -68,31 +68,55 @@ def traditional_db_search(raw_query: str, limit: int = 10, offset: int = 0) -> t
     return rows, parsed
 
 
+def _detect_since_hours(question: str) -> int | None:
+    """Detect strict recency intent: 'latest/today/24h/new' -> 24 hours; 'this week' -> 168h."""
+    low = (question or "").lower()
+    if any(k in low for k in ("latest", "today", "24h", "24 hours", "past day", "last day", "just dropped", "newest", "fresh", "recent")):
+        return 24
+    if any(k in low for k in ("this week", "past week", "last 7 days")):
+        return 168
+    return None
+
+
 # ---------------------------------------------------------------------------
 # MODE 2: AI Prompt / Exa-Style Neural RAG Search (Neon RRF + KG + Graphify)
 # ---------------------------------------------------------------------------
 def ai_prompt_search(question: str, only_bookmarks: bool = False) -> tuple[str, list[dict[str, Any]]]:
+    since_hours = _detect_since_hours(question)
     expanded = ai_engine.expand_search_query(question)
     q_vec = ai_engine.embed_text(question)
 
-    seen: dict[str, dict[str, Any]] = {}
-    for q_str in (question, expanded["keywords"]):
-        if not q_str:
-            continue
-        for row in db.search_bookmarks(q_str, q_vec, limit=6, only_bookmarks=only_bookmarks):
-            tid = row["tweet_id"]
-            if tid not in seen or float(row.get("score") or 0) > float(seen[tid].get("score") or 0):
-                seen[tid] = row
+    def _collect(hours: int | None) -> list[dict[str, Any]]:
+        seen: dict[str, dict[str, Any]] = {}
+        for q_str in (question, expanded["keywords"]):
+            if not q_str:
+                continue
+            for row in db.search_bookmarks(q_str, q_vec, limit=6, only_bookmarks=only_bookmarks, since_hours=hours):
+                tid = row["tweet_id"]
+                if tid not in seen or float(row.get("score") or 0) > float(seen[tid].get("score") or 0):
+                    seen[tid] = row
+        return sorted(
+            seen.values(),
+            key=lambda r: (
+                float(r.get("score") or 0),
+                (r.get("created_at") or r.get("bookmarked_at")).timestamp() if (r.get("created_at") or r.get("bookmarked_at")) else 0,
+            ),
+            reverse=True,
+        )[:5]
 
-    matches = sorted(
-        seen.values(),
-        key=lambda r: (float(r.get("score") or 0), float(r.get("personal_score") or 0)),
-        reverse=True,
-    )[:5]
+    matches = _collect(since_hours)
+    window_note = ""
+    if since_hours == 24:
+        if matches:
+            window_note = " (Strictly filtered to the last 24 hours)"
+        else:
+            matches = _collect(48)
+            window_note = " (Nothing matched in the last 24h; showing closest items from the last 48h)"
+
     g_sum = graph_analyzer.get_cached_summary()
     p_sum = db.get_user_profile_summary()
     scope_note = " (Searching ONLY Vijay's own X bookmarks)" if only_bookmarks else ""
-    answer = ai_engine.rag_answer(question + scope_note, matches, graph_summary=g_sum, profile_summary=p_sum)
+    answer = ai_engine.rag_answer(question + scope_note + window_note, matches, graph_summary=g_sum, profile_summary=p_sum)
     return answer, matches
 
 
@@ -172,7 +196,8 @@ async def google_style_search(query: str, limit: int = 8, save_to_rag: bool = Tr
     """
     from datetime import datetime, timezone
 
-    local_rows = db.search_bookmarks(query, None, limit=4)
+    since_hours = _detect_since_hours(query)
+    local_rows = db.search_bookmarks(query, None, limit=4, since_hours=since_hours)
     local_hits = [
         {
             "source": "Your Vault",
@@ -187,7 +212,7 @@ async def google_style_search(query: str, limit: int = 8, save_to_rag: bool = Tr
 
     # Run 3 specialized web sub-agents concurrently (~1.2s total)
     agent_a = _exa_web_search(query, limit=4) if EXA_API_KEY else _ddg_web_search(query, limit=4)
-    agent_b_hn = public_harvester.fetch_hn(query, limit=3)
+    agent_b_hn = public_harvester.fetch_hn(query, limit=3, since_hours=since_hours)
     agent_c_gh = public_harvester.fetch_github(query, limit=2)
     agent_c_rd = public_harvester.fetch_reddit(["LocalLLaMA", "selfhosted"], limit=2)
 
