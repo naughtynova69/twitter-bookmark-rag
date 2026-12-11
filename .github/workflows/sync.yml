@@ -2,9 +2,8 @@ name: Twitter Bookmark Sync & Daily Digest
 
 on:
   schedule:
-    # Sync every 15 minutes (~480 min/mo, well within GitHub's 2,000-min free private repo tier).
-    # Change to '*/10 * * * *' if you want 10-minute syncs (~720 min/mo).
-    - cron: '*/15 * * * *'
+    # Account-safe 30-minute incremental bookmark sync (~48 lightweight reads/day)
+    - cron: '*/30 * * * *'
     # Daily 9:00 AM IST (03:30 UTC) Telegram reminder digest
     - cron: '30 3 * * *'
   workflow_dispatch:

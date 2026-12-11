@@ -2,8 +2,8 @@ name: 24/7 5-Agent Cloud Fleet (AI, VPS, VPN, HW/IoT, SWE/Learn)
 
 on:
   schedule:
-    # Runs every 2 hours 24/7 (~350 min/mo, well within GitHub's 2,000-min free private tier)
-    - cron: '17 */2 * * *'
+    # Account-safe 3-hour sweep (gentle X pacing + zero-ban-risk HN/Reddit feeds)
+    - cron: '17 */3 * * *'
   workflow_dispatch:
     inputs:
       agent:
@@ -49,6 +49,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
+          SCOUT_COOKIES_JSON: ${{ secrets.SCOUT_COOKIES_JSON }}
           VERIFY_OFFER_PAGES: 'true'
         run: |
           python scout_agents.py --agent "${{ inputs.agent || 'all' }}"
