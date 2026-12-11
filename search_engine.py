@@ -160,71 +160,169 @@ async def _ddg_web_search(query: str, limit: int = 5) -> list[dict[str, str]]:
     return out
 
 
-async def google_style_search(query: str, limit: int = 8) -> dict[str, Any]:
+async def google_style_search(query: str, limit: int = 8, save_to_rag: bool = True) -> dict[str, Any]:
     """
-    Google-like ranked index combining:
-      1) Your personal Neon Bookmark/Scout index (top 3 exact hits)
-      2) Live Web (Exa Neural API if EXA_API_KEY is set, else $0 DuckDuckGo + HN + GitHub)
+    Multi-Agent Live Web Research + Personal Neon RAG Ingestion:
+      - Agent A: Open Web (Exa Neural API if EXA_API_KEY set, else $0 DuckDuckGo)
+      - Agent B: Developer & Launch Radar (Hacker News Algolia + Dev.to)
+      - Agent C: Open-Source & Community (GitHub Search API + Reddit JSON)
+      - Vault:   Your Neon 4-Signal RRF + Knowledge Graph index
+    Fresh live discoveries are auto-saved into Neon Postgres (`source='web_research'`, deduped by URL)
+    so Jarvis permanently remembers everything he researches, then synthesizes a human Jarvis briefing!
     """
-    local_rows = db.search_bookmarks(query, None, limit=3)
+    from datetime import datetime, timezone
+
+    local_rows = db.search_bookmarks(query, None, limit=4)
     local_hits = [
         {
-            "source": "Your DB",
+            "source": "Your Vault",
             "title": (r.get("offer_title") or r["text"][:70]).strip(),
             "url": r["tweet_url"],
             "domain": "x.com (Saved)",
-            "snippet": (r.get("offer_summary") or r["text"])[:160],
+            "snippet": (r.get("offer_summary") or r["text"])[:200],
+            "raw_row": r,
         }
         for r in local_rows
     ]
 
-    if EXA_API_KEY:
-        web_hits = await _exa_web_search(query, limit=6)
-        engine_label = "Exa Neural Search + Your Neon Index"
-    else:
-        ddg_task = _ddg_web_search(query, limit=4)
-        hn_task = public_harvester.fetch_hn(query, limit=3)
-        gh_task = public_harvester.fetch_github(query, limit=2)
-        ddg_res, hn_res, gh_res = await asyncio.gather(ddg_task, hn_task, gh_task, return_exceptions=True)
+    # Run 3 specialized web sub-agents concurrently (~1.2s total)
+    agent_a = _exa_web_search(query, limit=4) if EXA_API_KEY else _ddg_web_search(query, limit=4)
+    agent_b_hn = public_harvester.fetch_hn(query, limit=3)
+    agent_c_gh = public_harvester.fetch_github(query, limit=2)
+    agent_c_rd = public_harvester.fetch_reddit(["LocalLLaMA", "selfhosted"], limit=2)
 
-        web_hits = []
-        if isinstance(ddg_res, list):
-            web_hits.extend(ddg_res)
-        if isinstance(hn_res, list):
-            for h in hn_res:
-                u = (h.get("urls") or [h["tweet_url"]])[0]
+    res_a, res_hn, res_gh, res_rd = await asyncio.gather(
+        agent_a, agent_b_hn, agent_c_gh, agent_c_rd, return_exceptions=True
+    )
+
+    web_hits: list[dict[str, Any]] = []
+    if isinstance(res_a, list):
+        web_hits.extend(res_a)
+    if isinstance(res_hn, list):
+        for h in res_hn:
+            u = (h.get("urls") or [h["tweet_url"]])[0]
+            web_hits.append(
+                {
+                    "source": "Agent B (HN)",
+                    "title": h["text"].replace("[Hacker News] ", "")[:100],
+                    "url": u,
+                    "domain": urlparse(u).netloc.lstrip("www.") or "news.ycombinator.com",
+                    "snippet": f"Hacker News ({h.get('likes', 0)} pts) — {h['text'][:160]}",
+                }
+            )
+    if isinstance(res_gh, list):
+        for g in res_gh:
+            web_hits.append(
+                {
+                    "source": "Agent C (GitHub)",
+                    "title": g["text"][:100],
+                    "url": g["tweet_url"],
+                    "domain": "github.com",
+                    "snippet": g["text"][:180],
+                }
+            )
+    if isinstance(res_rd, list):
+        q_low = query.lower().split()
+        for r_item in res_rd:
+            if any(w in r_item["text"].lower() for w in q_low if len(w) > 3):
                 web_hits.append(
                     {
-                        "source": "HN",
-                        "title": h["text"].replace("[Hacker News] ", "")[:100],
-                        "url": u,
-                        "domain": urlparse(u).netloc.lstrip("www.") or "news.ycombinator.com",
-                        "snippet": f"Hacker News discussion ({h.get('likes', 0)} pts)",
+                        "source": "Agent C (Reddit)",
+                        "title": r_item["text"].splitlines()[0][:100],
+                        "url": r_item["tweet_url"],
+                        "domain": "reddit.com",
+                        "snippet": r_item["text"][:180],
                     }
                 )
-        if isinstance(gh_res, list):
-            for g in gh_res:
-                web_hits.append(
-                    {
-                        "source": "GitHub",
-                        "title": g["text"][:100],
-                        "url": g["tweet_url"],
-                        "domain": "github.com",
-                        "snippet": g["text"][:170],
-                    }
-                )
-        engine_label = "Open Meta-Search (DDG + HN + GitHub) + Your Neon Index"
 
-    # Deduplicate by URL
+    engine_label = "3-Agent Live Swarm (Exa + HN + GitHub/Reddit)" if EXA_API_KEY else "3-Agent Live Swarm (Web + HN + GitHub/Reddit)"
+
+    # Deduplicate by canonical URL & auto-save fresh web discoveries into Neon RAG!
     seen_urls: set[str] = set()
-    merged: list[dict[str, str]] = []
+    merged: list[dict[str, Any]] = []
+    saved_new = 0
+    existing_canon = db.get_existing_canonical_urls(
+        [public_harvester.canonicalize_url(w.get("url") or "") or "" for w in web_hits]
+    )
+
     for item in local_hits + web_hits:
         u = item.get("url") or ""
         if not u or u in seen_urls:
             continue
         seen_urls.add(u)
         merged.append(item)
+
+        if save_to_rag and item["source"] != "Your Vault":
+            cu = public_harvester.canonicalize_url(u)
+            if cu and cu not in existing_canon and saved_new < 4:
+                import hashlib
+
+                wid = f"web_{hashlib.sha1(cu.encode('utf-8')).hexdigest()[:12]}"
+                try:
+                    db.upsert_bookmark(
+                        {
+                            "tweet_id": wid,
+                            "author_handle": item["domain"][:40],
+                            "author_name": item["source"],
+                            "text": f"{item['title']}\n{item['snippet']}",
+                            "tweet_url": u,
+                            "urls": [u],
+                            "canonical_url": cu,
+                            "created_at": datetime.now(timezone.utc),
+                            "is_freebie": any(k in (item["title"] + " " + item["snippet"]).lower() for k in ("free", "credit", "deal", "grant", "open source", "promo")),
+                            "category": "web_research",
+                            "offer_title": item["title"][:90],
+                            "offer_summary": item["snippet"][:200],
+                            "action_steps": [],
+                            "priority": "medium",
+                            "status": "none",
+                            "source": "web_research",
+                            "worthwhile_score": 7,
+                            "personal_score": 7.0,
+                        }
+                    )
+                    existing_canon.add(cu)
+                    saved_new += 1
+                except Exception:
+                    pass
+
         if len(merged) >= limit:
             break
 
-    return {"engine": engine_label, "results": merged}
+    # Build a synthetic bookmark list so Jarvis (gpt-oss-120b) delivers a 100% human-structured answer
+    rag_items = []
+    for m in merged[:6]:
+        if m.get("raw_row"):
+            rag_items.append(m["raw_row"])
+        else:
+            rag_items.append(
+                {
+                    "author_handle": m["domain"],
+                    "source": m["source"],
+                    "status": "live_web",
+                    "priority": "high",
+                    "live_status": "active",
+                    "offer_title": m["title"],
+                    "offer_summary": m["snippet"],
+                    "text": f"{m['title']} — {m['snippet']}",
+                    "tweet_url": m["url"],
+                    "action_steps": [],
+                    "deadline": None,
+                    "top_comments": [],
+                    "kg_facts": [],
+                }
+            )
+
+    briefing = ai_engine.rag_answer(
+        query,
+        rag_items,
+        graph_summary=graph_analyzer.get_cached_summary(),
+        profile_summary=db.get_user_profile_summary(),
+    )
+
+    return {
+        "engine": engine_label,
+        "saved_to_rag": saved_new,
+        "briefing": briefing,
+        "results": merged,
+    }

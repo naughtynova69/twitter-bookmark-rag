@@ -531,26 +531,20 @@ def _run_db_search(chat_id: int | str, query: str) -> None:
 
 
 def _run_web_search(chat_id: int | str, query: str) -> None:
-    res = asyncio.run(search_engine.google_style_search(query, limit=8))
-    items = res.get("results") or []
-    engine = res.get("engine") or "Open Meta-Search"
-    if not items:
-        _send(chat_id, f"🌐 <b>Web Search:</b> No results found for <code>{_esc(query)}</code>.")
+    res = asyncio.run(search_engine.google_style_search(query, limit=8, save_to_rag=True))
+    briefing = res.get("briefing") or ""
+    engine = res.get("engine") or "3-Agent Live Swarm"
+    saved = int(res.get("saved_to_rag") or 0)
+    if not briefing:
+        _send(chat_id, f"My apologies, Sir — I found no live matches for <code>{_esc(query)}</code>.")
         return
-    lines = [f"🌐 <b>Web + Index Results:</b> <code>{_esc(query)}</code>\n<i>Engine: {_esc(engine)}</i>\n"]
-    for i, it in enumerate(items, 1):
-        badge = "⭐" if it["source"] == "Your DB" else "🌐"
-        lines.append(
-            f"{badge} <b>{i}. {_esc(it['title'])}</b>\n"
-            f"   <i>{_esc(it['source'])} · {_esc(it['domain'])}</i>\n"
-            f"   {_esc(it['snippet'])}\n"
-            f"   {_esc(it['url'])}"
-        )
+    saved_note = f" · 💾 Saved {saved} new discoveries to your RAG" if saved else ""
+    header = f"<i>🛰 {_esc(engine)}{saved_note}</i>\n\n"
     _send(
         chat_id,
-        "\n\n".join(lines),
+        header + _format_llm_html(briefing),
         parse_mode="HTML",
-        reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}]]},
+        reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}, {"text": "🔖 My Bookmarks", "callback_data": "nav:bookmarks:0"}]]},
     )
 
 
