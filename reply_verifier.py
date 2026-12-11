@@ -36,10 +36,123 @@ URGENT_TERMS = (
     "ends today", "expires tonight", "24 hours only", "while it lasts", "fast before", "limited time",
 )
 
+# Offers gated behind paid Claude or OpenAI subscriptions (Vijay does NOT have these subscriptions)
+PAID_SUB_EXCLUSION_PATTERNS = (
+    r"\bclaude\s+(pro|max|team|enterprise)\s+(users?|subscribers?|only|required|needed|plan)\b",
+    r"\brequires?\s+(a\s+)?(claude\s+(pro|max)|chatgpt\s+(plus|pro|team)|openai\s+(plus|pro))\b",
+    r"\b(chatgpt\s+(plus|pro)|openai\s+(plus|pro))\s+(users?|subscribers?|only|required|needed)\b",
+    r"\bfor\s+(claude\s+(pro|max)|chatgpt\s+(plus|pro))\s+subscribers?\b",
+)
+PAID_SUB_REGEXES = [re.compile(p, re.IGNORECASE) for p in PAID_SUB_EXCLUSION_PATTERNS]
+
+# Accepted low-friction verification signals ($0, debit verification, $1 refundable hold, age verify)
+LOW_FRICTION_FREE_TERMS = (
+    "no credit card", "free tier", "100% free", "open source", "open-source", "free api",
+    "free trial", "free subscription", "free credits", "debit card", "$1 hold", "1 dollar hold",
+    "temporary hold", "refundable", "age verification", "free for students", "free for developers",
+)
+
+
+def is_excluded_paid_subscription(text: str) -> bool:
+    """Reject offers requiring a paid Claude or OpenAI/ChatGPT subscription."""
+    return any(rx.search(text or "") for rx in PAID_SUB_REGEXES)
+
+
+def days_until_deadline(deadline_str: str | None) -> float | None:
+    """Parse common deadline formats ('Dec 12', '2026-12-16', 'today', 'tomorrow', '24h') -> days left."""
+    from datetime import datetime, timezone
+
+    if not deadline_str:
+        return None
+    low = deadline_str.strip().lower()
+    if low in ("none", "null", "ongoing", "not specified", "n/a"):
+        return None
+    if any(k in low for k in ("today", "tonight", "24h", "24 hours", "few hours", "hours left")):
+        return 0.5
+    if "tomorrow" in low:
+        return 1.0
+    if "this week" in low or "7 days" in low:
+        return 5.0
+
+    now = datetime.now(timezone.utc)
+    # ISO date YYYY-MM-DD
+    m_iso = re.search(r"(\d{4})-(\d{2})-(\d{2})", low)
+    if m_iso:
+        try:
+            dt = datetime(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)), tzinfo=timezone.utc)
+            return max(0.0, (dt - now).total_seconds() / 86400.0)
+        except Exception:
+            pass
+    # Month Day (e.g., Dec 12, December 16)
+    months = {
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+        "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    }
+    m_md = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b", low)
+    if m_md:
+        try:
+            dt = datetime(now.year, months[m_md.group(1)], int(m_md.group(2)), tzinfo=timezone.utc)
+            diff = (dt - now).total_seconds() / 86400.0
+            if diff < -30:
+                dt = dt.replace(year=now.year + 1)
+                diff = (dt - now).total_seconds() / 86400.0
+            return max(0.0, diff)
+        except Exception:
+            pass
+    return None
+
+
+def compute_deal_priority_score(item: dict[str, Any]) -> float:
+    """
+    Vijay's exact priority ranking:
+      - Priority #1 (70% weight): Deal quality & SWE relevance (free, $1 hold/debit ok, working, non-paid-sub).
+      - Priority #2 (30% weight): Deadline proximity (nearer deadline -> higher boost).
+    Returns 0.0 if excluded (paid Claude/OpenAI sub required, bait, or patched).
+    """
+    txt = f"{item.get('offer_title') or ''} {item.get('offer_summary') or ''} {item.get('text') or ''}"
+    if is_excluded_paid_subscription(txt):
+        return 0.0
+    if (item.get("reply_verdict") or "") in ("bait", "patched"):
+        return 0.0
+    if (item.get("live_status") or "") == "expired":
+        return 0.0
+
+    # Priority #1: Quality (0..10 scale)
+    base_q = max(float(item.get("worthwhile_score") or 7.0), float(item.get("personal_score") or 7.0))
+    if item.get("reply_verdict") == "working":
+        base_q = min(10.0, base_q + 1.0)
+    if item.get("live_status") == "active":
+        base_q = min(10.0, base_q + 0.5)
+    if any(t in txt.lower() for t in LOW_FRICTION_FREE_TERMS):
+        base_q = min(10.0, base_q + 0.4)
+
+    # Priority #2: Deadline Proximity (0..10 scale)
+    days = days_until_deadline(item.get("deadline"))
+    if days is None:
+        deadline_score = 3.0
+    elif days <= 1.0:
+        deadline_score = 10.0
+    elif days <= 3.0:
+        deadline_score = 8.5
+    elif days <= 7.0:
+        deadline_score = 6.5
+    elif days <= 14.0:
+        deadline_score = 5.0
+    else:
+        deadline_score = 3.5
+
+    return round((base_q * 0.70) + (deadline_score * 0.30), 2)
+
 
 def heuristic_screen(text: str, top_comments: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
-    """Fast 0-token detector for obvious engagement bait or clearly patched/confirmed replies."""
+    """Fast 0-token detector for paid-sub exclusions, engagement bait, or clearly patched/confirmed replies."""
     tweet_txt = text or ""
+    if is_excluded_paid_subscription(tweet_txt):
+        return {
+            "reply_verdict": "bait",
+            "verdict_reason": "Excluded: requires paid Claude/OpenAI subscription",
+            "urgency_score": 1,
+        }
     if any(rx.search(tweet_txt) for rx in BAIT_REGEXES):
         return {
             "reply_verdict": "bait",

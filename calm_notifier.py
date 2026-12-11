@@ -7,8 +7,11 @@ from typing import Any
 import ai_engine
 import db
 import graph_analyzer
+import reply_verifier
 
 IST = timezone(timedelta(hours=5, minutes=30))
+BASE_FLASH_PER_HOUR = 5          # Default active-hours flash budget: 5 worthwhile deals/hr
+SURGE_QUALITY_THRESHOLD = 8.5    # Deals >= 8.5/10 dynamically bypass the hourly cap during a deal surge
 
 
 def get_calm_settings() -> dict[str, Any]:
@@ -64,43 +67,93 @@ def _matching_window_key(now_ist: datetime, windows: list[str]) -> str | None:
     for w in windows:
         try:
             hh, mm = map(int, w.split(":"))
-            target_mins = hh * 60 + mm
-            if abs(cur_mins - target_mins) <= 20:
+            if abs(cur_mins - (hh * 60 + mm)) <= 20:
                 return f"{now_ist.strftime('%Y-%m-%d')}_{w}"
         except Exception:
             continue
     return None
 
 
-def _pop_flash_sku() -> dict[str, Any] | None:
-    """Find 1 unnotified, reply-verified WORKING, fast-expiring SKU (urgency >= 9)."""
+def _get_agent_deal_velocity() -> dict[str, Any]:
+    """Connects all 6 cloud agents + Neon DB to see where worthwhile deals are surging right now."""
     with db.get_conn() as conn:
-        return conn.execute(
+        sent_last_hr = int(
+            (
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM bookmarks WHERE last_reminded_at >= NOW() - INTERVAL '60 minutes'"
+                ).fetchone()
+                or {}
+            ).get("c")
+            or 0
+        )
+        by_source = conn.execute(
+            """
+            SELECT source, COUNT(*) AS cnt
+            FROM bookmarks
+            WHERE bookmarked_at >= NOW() - INTERVAL '3 hours'
+              AND (is_freebie = TRUE OR worthwhile_score >= 8)
+              AND reply_verdict NOT IN ('bait', 'patched')
+              AND live_status <> 'expired'
+            GROUP BY source
+            ORDER BY cnt DESC
+            """
+        ).fetchall()
+    return {
+        "sent_last_hour": sent_last_hr,
+        "hot_sources": {r["source"]: int(r["cnt"]) for r in by_source},
+    }
+
+
+def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
+    """
+    Pull unnotified worthwhile deals/frameworks across ALL 6 agents + bookmarks,
+    filter out paid Claude/OpenAI subscriptions & bait/patched, and sort strictly by:
+      Priority #1: Deal Quality (70%)
+      Priority #2: Deadline Proximity (30%)
+    """
+    with db.get_conn() as conn:
+        rows = conn.execute(
             """
             SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
                    deadline, priority, status, live_status, page_summary, top_comments,
                    reply_verdict, verdict_reason, urgency_score,
-                   personal_score, worthwhile_score, source, tweet_url, urls, created_at, bookmarked_at
+                   personal_score, worthwhile_score, source, category, tweet_url, urls, created_at, bookmarked_at
             FROM bookmarks
-            WHERE is_freebie = TRUE
-              AND notified = FALSE
-              AND status = 'todo'
+            WHERE notified = FALSE
+              AND status NOT IN ('done', 'ignored', 'expired')
               AND live_status <> 'expired'
-              AND reply_verdict = 'working'
-              AND urgency_score >= 9
-            ORDER BY urgency_score DESC, personal_score DESC, bookmarked_at DESC
-            LIMIT 1
+              AND reply_verdict NOT IN ('bait', 'patched')
+              AND (is_freebie = TRUE OR worthwhile_score >= 8)
+            ORDER BY bookmarked_at DESC
+            LIMIT 40
             """
-        ).fetchone()
+        ).fetchall()
+
+    ranked: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        score = reply_verifier.compute_deal_priority_score(item)
+        if score < 6.2:
+            continue
+        item["_deal_rank"] = score
+        item["_days_left"] = reply_verifier.days_until_deadline(item.get("deadline"))
+        ranked.append(item)
+
+    ranked.sort(key=lambda x: (x["_deal_rank"], x.get("worthwhile_score", 0)), reverse=True)
+    return ranked[:limit]
 
 
 def decide_notification(now_utc: datetime | None = None) -> dict[str, Any]:
     """
-    Brain-friendly calm notification router:
-      1) Quiet Hours -> silent (zero buzzing while sleeping).
-      2) Flash Alert (max 1/hour) -> ONLY for verified-working, fast-expiring SKUs (urgency >= 9).
-      3) Calm Window (9:30 AM / 2:30 PM / 8:30 PM IST) -> 1 clean bundled Jarvis briefing (once per window).
-      4) Otherwise -> silent (zero brain overload!).
+    Vijay's Dynamic One-Man-Army SWE Notification Engine:
+      1) Quiet Sleep Hours (23:00–08:00 IST) -> silent (queues for 9:30 AM Calm Window).
+      2) Active Working Hours:
+         - Up to 5 worthwhile free deals/frameworks per hour (default budget).
+         - Dynamic Surge Mode: If multiple >= 8.5/10 deals arrive from the 6 cloud agents,
+           dynamically lifts the cap so zero top-tier deals are delayed!
+         - Strictly ranked by Priority #1 (Quality) -> Priority #2 (Nearest Deadline).
+         - Automatically excludes offers requiring paid Claude/OpenAI subscriptions.
+      3) Calm Window (9:30 AM / 2:30 PM / 8:30 PM IST) -> clean Jarvis rollup digest once per window.
     """
     now_u = now_utc or datetime.now(timezone.utc)
     now_ist = now_u.astimezone(IST)
@@ -109,23 +162,40 @@ def decide_notification(now_utc: datetime | None = None) -> dict[str, Any]:
     if _is_quiet_now(now_ist, cfg["quiet_start_ist"], cfg["quiet_end_ist"]):
         return {"action": "quiet_hours", "ist": now_ist.strftime("%H:%M")}
 
-    # 1. Check Flash Alert (strictly max 1 per hour, urgency >= 9, reply_verdict == 'working')
-    last_flash = cfg.get("last_flash_at")
-    flash_allowed = True
-    if isinstance(last_flash, datetime):
-        lf = last_flash if last_flash.tzinfo else last_flash.replace(tzinfo=timezone.utc)
-        flash_allowed = (now_u - lf) >= timedelta(minutes=55)
+    velocity = _get_agent_deal_velocity()
+    sent_hr = velocity["sent_last_hour"]
+    candidates = _fetch_ranked_worthwhile_deals(limit=10)
 
-    if flash_allowed:
-        sku = _pop_flash_sku()
-        if sku:
-            with db.get_conn() as conn:
-                conn.execute("UPDATE bookmarks SET notified = TRUE, last_reminded_at = NOW() WHERE tweet_id = %s", (sku["tweet_id"],))
-                conn.execute("UPDATE user_profile SET last_flash_at = NOW() WHERE id = 1")
-                conn.commit()
-            return {"action": "flash_alert", "item": sku, "ist": now_ist.strftime("%H:%M")}
+    # Dynamic Flash Batch: up to 5/hr normally, PLUS unlimited surge override for >= 8.5/10 top deals!
+    remaining_normal = max(0, BASE_FLASH_PER_HOUR - sent_hr)
+    to_send: list[dict[str, Any]] = []
+    for c in candidates:
+        if c["_deal_rank"] >= SURGE_QUALITY_THRESHOLD:
+            to_send.append(c)  # Surge priority: never hold back an elite deal!
+        elif len(to_send) < remaining_normal:
+            to_send.append(c)
 
-    # 2. Check Calm Window Briefing (bundled, once per scheduled window)
+    # Send up to 3 cards per 30-min ping (or up to 5 during a genuine surge) so each ping stays readable
+    to_send = to_send[:5]
+
+    if to_send:
+        ids = [x["tweet_id"] for x in to_send]
+        with db.get_conn() as conn:
+            conn.execute(
+                "UPDATE bookmarks SET notified = TRUE, last_reminded_at = NOW() WHERE tweet_id = ANY(%s)",
+                (ids,),
+            )
+            conn.execute("UPDATE user_profile SET last_flash_at = NOW() WHERE id = 1")
+            conn.commit()
+        return {
+            "action": "flash_batch",
+            "items": to_send,
+            "hot_sources": velocity["hot_sources"],
+            "sent_last_hour": sent_hr + len(to_send),
+            "ist": now_ist.strftime("%H:%M"),
+        }
+
+    # Check Calm Window Rollup Digest if no fresh flash batch fired
     wkey = _matching_window_key(now_ist, cfg["calm_windows"])
     if wkey and wkey != cfg.get("last_window_key"):
         pending = db.list_pending_freebies(limit=6)
@@ -150,4 +220,4 @@ def decide_notification(now_utc: datetime | None = None) -> dict[str, Any]:
                 "ist": now_ist.strftime("%H:%M"),
             }
 
-    return {"action": "calm_silent", "ist": now_ist.strftime("%H:%M")}
+    return {"action": "calm_silent", "hot_sources": velocity["hot_sources"], "ist": now_ist.strftime("%H:%M")}

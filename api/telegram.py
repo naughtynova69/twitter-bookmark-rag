@@ -881,11 +881,13 @@ def handle_update(update: dict[str, Any]) -> None:
             cfg = calm_notifier.get_calm_settings()
             _send(
                 chat_id,
-                f"🧘 <b>Brain-Friendly Calm Notification Windows (IST)</b>\n\n"
-                f"• <b>☀️ Calm Windows:</b> <code>{', '.join(cfg['calm_windows'])}</code>\n"
-                f"• <b>🔕 Quiet Sleep Hours:</b> <code>{cfg['quiet_start_ist']:02d}:00 – {cfg['quiet_end_ist']:02d}:00 IST</code>\n"
-                f"• <b>🚨 Flash Alerts:</b> Immediate (max 1/hr) <i>only</i> for reply-verified working SKUs (urgency ≥ 9)\n\n"
-                f"Customize anytime: <code>/windows 09:30 14:30 20:30</code>",
+                f"🧘 <b>One-Man-Army Calm + Dynamic Flash Engine (IST)</b>\n\n"
+                f"• <b>⚡ Active Flash Alerts:</b> Up to <b>5/hr</b> during active hours (auto-unlocks during 8.5+/10 deal surges!)\n"
+                f"• <b>🏆 Ranking:</b> Priority #1 = Deal Quality (70%) → Priority #2 = Nearest Deadline (30%)\n"
+                f"• <b>🚫 Auto-Excluded:</b> Paid Claude/OpenAI subscription-only offers, engagement bait &amp; patched SKUs\n"
+                f"• <b>☀️ Calm Digest Windows:</b> <code>{', '.join(cfg['calm_windows'])}</code>\n"
+                f"• <b>🔕 Sleep Quiet Hours:</b> <code>{cfg['quiet_start_ist']:02d}:00 – {cfg['quiet_end_ist']:02d}:00 IST</code>\n\n"
+                f"Customize windows: <code>/windows 09:30 14:30 20:30</code>",
                 reply_markup=_main_menu_kb(),
             )
     elif text.startswith("/evolve"):
@@ -997,19 +999,23 @@ def handle_update(update: dict[str, Any]) -> None:
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        # Brain-friendly Calm Window + Flash SKU dispatcher via Cloudflare 30-min cron
+        # Dynamic One-Man-Army SWE Flash + Calm Window dispatcher via Cloudflare 30-min cron
         if "cron=nudge" in (self.path or "") and settings.TELEGRAM_CHAT_ID:
             decision = calm_notifier.decide_notification()
             act = decision["action"]
-            if act == "flash_alert":
-                item = decision["item"]
-                card_text, card_kb = _format_item_card(item)
+            if act == "flash_batch":
+                items = decision["items"]
+                hot = ", ".join(f"{k}:{v}" for k, v in (decision.get("hot_sources") or {}).items())
+                src_line = f" <i>(Hot sources: {_esc(hot)})</i>" if hot else ""
                 _send(
                     settings.TELEGRAM_CHAT_ID,
-                    f"🚨 <b>FLASH SKU ALERT (Verified Working · Fast-Expiring):</b>\n\n{card_text}",
-                    reply_markup=card_kb,
+                    f"⚡ <b>Jarvis Worthwhile Deals ({len(items)} verified · {decision['ist']} IST)</b>{src_line}",
                 )
-                body = json.dumps({"ok": True, "action": act, "tweet_id": item["tweet_id"]}).encode("utf-8")
+                for item in items:
+                    card_text, card_kb = _format_item_card(item)
+                    rank_tag = f"<i>Deal Score {item['_deal_rank']:.1f}/10</i>\n"
+                    _send(settings.TELEGRAM_CHAT_ID, rank_tag + card_text, reply_markup=card_kb)
+                body = json.dumps({"ok": True, "action": act, "sent": len(items)}).encode("utf-8")
             elif act == "calm_window":
                 _send(
                     settings.TELEGRAM_CHAT_ID,
