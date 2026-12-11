@@ -22,6 +22,7 @@ import browser_inspector
 import db
 import evolution_engine
 import graph_analyzer
+import media_engine
 import orchestrator
 import profile_engine
 import search_engine
@@ -739,6 +740,62 @@ def handle_update(update: dict[str, Any]) -> None:
                     _run_ai_search(chat_id, heard, only_bookmarks=False, speak=True)
         except Exception as exc:
             _send(chat_id, f"⚠️ Voice processing failed, Sir: <code>{_esc(str(exc)[:180])}</code>")
+        return
+
+    # Handle incoming Photos / Screenshots (Cloudflare 24B Vision -> Jarvis RAG / Web Search!)
+    photos = msg.get("photo")
+    if photos and not msg.get("text"):
+        if not _is_authorized(chat_id):
+            return
+        caption = (msg.get("caption") or "").strip()
+        try:
+            img_bytes, _ = media_engine.download_telegram_file(photos[-1]["file_id"])
+            vis = media_engine.analyze_image(img_bytes, caption=caption)
+            media_engine.save_upload_to_rag(
+                caption or f"Screenshot: {vis['search_query'][:60]}",
+                vis["summary"],
+                kind="image",
+            )
+            full_q = f"{caption} — Image shows: {vis['summary']}" if caption else f"Based on this image ({vis['summary']}), find the best matching bookmarks, freebies, or tools."
+            low = caption.lower()
+            if any(k in low for k in ("web", "online", "internet")):
+                _run_web_search(chat_id, vis["search_query"], speak=False)
+            elif "bookmark" in low:
+                _run_ai_search(chat_id, full_q, only_bookmarks=True, speak=False)
+            else:
+                _run_ai_search(chat_id, full_q, only_bookmarks=False, speak=False)
+        except Exception as exc:
+            _send(chat_id, f"⚠️ Image analysis failed, Sir: <code>{_esc(str(exc)[:180])}</code>")
+        return
+
+    # Handle incoming Documents (PDF, TXT, MD, CSV, JSON, code -> Save to RAG + Jarvis Search!)
+    doc = msg.get("document")
+    if doc and not msg.get("text"):
+        if not _is_authorized(chat_id):
+            return
+        caption = (msg.get("caption") or "").strip()
+        filename = doc.get("file_name") or "document.txt"
+        try:
+            doc_bytes, _ = media_engine.download_telegram_file(doc["file_id"])
+            extracted = media_engine.extract_document_text(doc_bytes, filename)
+            if not extracted:
+                _send(chat_id, f"My apologies, Sir — I couldn't extract readable text from <code>{_esc(filename)}</code>.")
+                return
+            media_engine.save_upload_to_rag(filename, extracted, kind="document")
+            q_for_search = caption or extracted[:220]
+            prompt = (
+                f"Vijay uploaded '{filename}'. User request: '{caption or 'Summarize key points and find related bookmarks, freebies, or tools in my vault'}'.\n"
+                f"Document excerpt:\n{extracted[:1800]}"
+            )
+            low = caption.lower()
+            if any(k in low for k in ("web", "online", "internet")):
+                _run_web_search(chat_id, q_for_search, speak=False)
+            elif "bookmark" in low:
+                _run_ai_search(chat_id, prompt, only_bookmarks=True, speak=False)
+            else:
+                _run_ai_search(chat_id, prompt, only_bookmarks=False, speak=False)
+        except Exception as exc:
+            _send(chat_id, f"⚠️ Document reading failed, Sir: <code>{_esc(str(exc)[:180])}</code>")
         return
 
     if not msg.get("text"):
