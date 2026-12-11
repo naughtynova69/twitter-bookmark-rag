@@ -98,7 +98,7 @@ def run_self_architecture_cycle(send_telegram: bool = True) -> dict[str, Any]:
     evo_res = evolution_engine.evolve_strategies()
     evo_stats = evolution_engine.get_evolution_stats()
 
-    # 5. Ask Cloudflare/Groq Orchestrator for 2 crisp architectural takeaways
+    # 5. Ask Chief Orchestrator (Nemotron-3-Ultra 550B, 1 call/week) for architectural takeaways + fresh fleet directive
     telemetry_blob = (
         f"Total DB items: {stats['total']} (Bookmarks: {stats['bookmarks_total']}, Live Freebies: {stats['verified_active']}, Expired: {stats['expired']})\n"
         f"Done: {done}, Ignored: {ignored}\n"
@@ -108,13 +108,16 @@ def run_self_architecture_cycle(send_telegram: bool = True) -> dict[str, Any]:
         f"Graphify: {g_res['summary_text']}"
     )
     try:
-        ai_note, provider = orchestrator.orchestrator_chat(
-            "You are Jarvis's self-architecture reviewer. In 2 ultra-short bullet points (plain text, no markdown tables), "
+        ai_note, provider = orchestrator.chief_orchestrate(
+            "You are Jarvis's Chief Architect (Nemotron-3-Ultra). In 2 ultra-short bullet points (plain text, no markdown tables), "
             "summarize the system health and 1 concrete focus area for next week.",
             telemetry_blob,
+            role="ultra",
+            interactive=False,
             json_mode=False,
-            max_tokens=180,
+            max_tokens=750,
         )
+        orchestrator.generate_fleet_directive(force=True)
     except Exception:
         ai_note, provider = "• System healthy and auto-tuned.", "local"
 

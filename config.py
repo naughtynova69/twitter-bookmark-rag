@@ -17,6 +17,20 @@ class Settings:
     CLOUDFLARE_ACCOUNT_ID: str = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
     CLOUDFLARE_API_TOKEN: str = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
     CLOUDFLARE_MODEL: str = os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct-fast").strip()
+    CLOUDFLARE_EMBED_MODEL: str = os.getenv("CLOUDFLARE_EMBED_MODEL", "@cf/baai/bge-small-en-v1.5").strip()
+
+    # Requesty Chief Orchestrator & Long-Context / Vision Specialists (200 free req/day org cap)
+    REQUESTY_BASE_URL: str = os.getenv("REQUESTY_BASE_URL", "https://router.requesty.ai/v1").strip()
+    REQUESTY_API_KEY: str = os.getenv("REQUESTY_API_KEY", "").strip()
+    REQUESTY_ORCHESTRATOR_MODEL: str = os.getenv(
+        "REQUESTY_ORCHESTRATOR_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"
+    ).strip()
+    REQUESTY_LIGHTNING_MODEL: str = os.getenv(
+        "REQUESTY_LIGHTNING_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"
+    ).strip()
+    REQUESTY_VISION_MODEL: str = os.getenv("REQUESTY_VISION_MODEL", "google/gemma-4-31b-it").strip()
+    REQUESTY_DAILY_CAP: int = int(os.getenv("REQUESTY_DAILY_CAP", "180"))
+    REQUESTY_CRON_CAP: int = int(os.getenv("REQUESTY_CRON_CAP", "145"))
     BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "10"))
 
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -24,7 +38,7 @@ class Settings:
 
     COOKIES_PATH: Path = (BASE_DIR / os.getenv("COOKIES_PATH", "cookies.json")).resolve()
     BROWSER_PROFILE_DIR: Path = (BASE_DIR / os.getenv("BROWSER_PROFILE_DIR", "browser_profile")).resolve()
-    USE_EMBEDDINGS: bool = os.getenv("USE_EMBEDDINGS", "false").lower() in ("1", "true", "yes")
+    USE_EMBEDDINGS: bool = os.getenv("USE_EMBEDDINGS", "true").lower() in ("1", "true", "yes")
     VERIFY_OFFER_PAGES: bool = os.getenv("VERIFY_OFFER_PAGES", "true").lower() in ("1", "true", "yes")
 
 

@@ -32,9 +32,13 @@ def download_telegram_file(file_id: str) -> tuple[bytes, str]:
 
 
 def analyze_image(img_bytes: bytes, caption: str = "") -> dict[str, str]:
-    """Use Cloudflare Workers AI 24B Vision (@cf/mistralai/mistral-small-3.1-24b-instruct, $0) to read screenshots/photos."""
-    if not settings.CLOUDFLARE_ACCOUNT_ID or not settings.CLOUDFLARE_API_TOKEN:
-        raise RuntimeError("Cloudflare Vision requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.")
+    """
+    2-Tier $0 Multimodal Vision:
+    1) Primary: Cloudflare Workers AI 24B Vision (@cf/mistralai/mistral-small-3.1-24b-instruct, 0 Requesty calls).
+    2) Fallback: Requesty google/gemma-4-31b-it (262K ctx Vision, budget-guarded).
+    """
+    import time
+    import jarvis_fast
 
     b64 = base64.b64encode(img_bytes).decode("ascii")
     prompt = (
@@ -43,27 +47,49 @@ def analyze_image(img_bytes: bytes, caption: str = "") -> dict[str, str]:
         'Return ONLY JSON: {"summary":"2-3 sentence description of image content + visible text/codes/URLs",'
         '"search_query":"3-7 focused search keywords for finding related bookmarks/deals"}'
     )
-    r = httpx.post(
-        f"https://api.cloudflare.com/client/v4/accounts/{settings.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
-        headers={"Authorization": f"Bearer {settings.CLOUDFLARE_API_TOKEN}"},
-        json={
-            "model": CF_VISION_MODEL,
-            "max_tokens": 320,
-            "temperature": 0.1,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    ],
-                }
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
             ],
-        },
-        timeout=30.0,
-    )
-    r.raise_for_status()
-    raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        }
+    ]
+    raw = ""
+    if settings.CLOUDFLARE_ACCOUNT_ID and settings.CLOUDFLARE_API_TOKEN:
+        t0 = time.perf_counter()
+        try:
+            r = httpx.post(
+                f"https://api.cloudflare.com/client/v4/accounts/{settings.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {settings.CLOUDFLARE_API_TOKEN}"},
+                json={"model": CF_VISION_MODEL, "max_tokens": 360, "temperature": 0.1, "messages": messages},
+                timeout=30.0,
+            )
+            r.raise_for_status()
+            raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            if raw:
+                jarvis_fast.record_api_call("cloudflare", CF_VISION_MODEL, latency_ms=int((time.perf_counter() - t0) * 1000))
+        except Exception:
+            raw = ""
+
+    if not raw and settings.REQUESTY_API_KEY:
+        allowed, _ = jarvis_fast.can_use_requesty(interactive=True)
+        if allowed:
+            t1 = time.perf_counter()
+            r = httpx.post(
+                f"{settings.REQUESTY_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.REQUESTY_API_KEY}"},
+                json={"model": settings.REQUESTY_VISION_MODEL, "max_tokens": 750, "temperature": 0.1, "messages": messages},
+                timeout=35.0,
+            )
+            r.raise_for_status()
+            raw = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            jarvis_fast.record_api_call("requesty", settings.REQUESTY_VISION_MODEL, latency_ms=int((time.perf_counter() - t1) * 1000))
+
+    if not raw:
+        raise RuntimeError("No vision provider available (configure Cloudflare or Requesty key).")
+
     try:
         parsed = ai_engine._extract_json(raw)
         return {

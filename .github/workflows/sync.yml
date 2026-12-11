@@ -48,6 +48,9 @@ jobs:
           LLM_FAST_MODEL: openai/gpt-oss-20b
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          REQUESTY_API_KEY: ${{ secrets.REQUESTY_API_KEY }}
           COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
           VERIFY_OFFER_PAGES: 'true'
         run: |

@@ -418,20 +418,29 @@ def _send_insights(chat_id: int | str) -> None:
 
 
 def _send_stats(chat_id: int | str) -> None:
+    import jarvis_fast
+
     s = db.get_stats()
+    tel = jarvis_fast.get_fleet_telemetry()
+    lat = tel.get("avg_latency_ms") or {}
+    lat_parts = [f"{k}:{v}ms" for k, v in lat.items()]
+    lat_line = " · ".join(lat_parts) if lat_parts else "warming up"
+    saved_kb = tel["saved_chars"] / 1024.0
     _send(
         chat_id,
-        f"📊 <b>Bookmark RAG + 5-Agent Cloud Fleet Stats</b>\n\n"
+        f"📊 <b>Jarvis RAG + 4-Tier Fleet Telemetry</b>\n\n"
         f"• <b>Total items:</b> {s['total']}\n"
         f"  ├ 🔖 Your bookmarks: {s['bookmarks_total']}\n"
-        f"  ├ 🤖 AI Agent: {s['agent_ai']}\n"
-        f"  ├ ☁️ VPS & Cloud: {s['agent_cloud']}\n"
-        f"  ├ 🛡 VPN & Privacy: {s['agent_vpn']}\n"
-        f"  ├ 🔧 Hardware & IoT: {s['agent_hw']}\n"
-        f"  └ 📚 SWE & Learn: {s['agent_learn']}\n"
+        f"  ├ 🤖 AI Agent: {s['agent_ai']} · ☁️ VPS: {s['agent_cloud']}\n"
+        f"  ├ 🛡 VPN: {s['agent_vpn']} · 🔧 HW/IoT: {s['agent_hw']}\n"
+        f"  └ 📚 Learn: {s['agent_learn']} · 🏆 Grants: {s['agent_grants']}\n"
         f"• <b>Pending freebies:</b> {s['pending']} (🟢 Live: {s['verified_active']} | 🔴 Expired: {s['expired']})\n"
-        f"• <b>Comments scanned:</b> {s['with_comments']} | <b>Completed:</b> {s['completed']}\n"
-        f"• <b>Knowledge Graph:</b> {s['kg_entities']} entities, {s['kg_edges']} edges",
+        f"• <b>Knowledge Graph:</b> {s['kg_entities']} entities, {s['kg_edges']} edges\n\n"
+        f"⚡ <b>agy-fast Requesty &amp; Latency Guard (Today UTC):</b>\n"
+        f"• 🧠 Nemotron-3-Ultra Budget: <b>{tel['requesty_used']}/{tel['requesty_cap']}</b> (org limit 200/day)\n"
+        f"• 🚀 Offloaded to Groq/CF: <b>{tel['groq_calls']}</b> Groq · <b>{tel['cf_calls']}</b> Cloudflare\n"
+        f"• ⚡ Instant Cache Hits (0 API): <b>{tel['cache_hits']}</b> · Compressed: <b>{saved_kb:.1f} KB</b>\n"
+        f"• ⏱ Avg Live Latency: <code>{_esc(lat_line)}</code>",
         reply_markup=_main_menu_kb(),
     )
 
@@ -513,9 +522,20 @@ def _send_my_bookmarks_hub(chat_id: int | str, offset: int = 0) -> None:
     _send(chat_id, "<i>My Bookmarks Navigation</i>", reply_markup={"inline_keyboard": [nav_row]})
 
 
-def _run_ai_search(chat_id: int | str, query: str, only_bookmarks: bool = False, speak: bool = False) -> None:
-    answer, _ = search_engine.ai_prompt_search(query, only_bookmarks=only_bookmarks)
-    prefix = "🔖 <b>My Bookmarks Search</b>\n\n" if only_bookmarks else ""
+def _run_ai_search(
+    chat_id: int | str,
+    query: str,
+    only_bookmarks: bool = False,
+    speak: bool = False,
+    deep: bool = False,
+) -> None:
+    answer, _ = search_engine.ai_prompt_search(query, only_bookmarks=only_bookmarks, deep=deep)
+    if deep:
+        prefix = "🧠 <b>Chief Orchestrator Deep Synthesis (Nemotron-3-Ultra 550B)</b>\n\n"
+    elif only_bookmarks:
+        prefix = "🔖 <b>My Bookmarks Search</b>\n\n"
+    else:
+        prefix = ""
     full_html = prefix + _format_llm_html(answer)
     _send(
         chat_id,
@@ -967,6 +987,18 @@ def handle_update(update: dict[str, Any]) -> None:
             _send(chat_id, "Usage: <code>/speak what free GPU credits should I claim first?</code> (or just send a voice note!)")
         else:
             _run_ai_search(chat_id, q, only_bookmarks=False, speak=True)
+    elif text.startswith("/deep"):
+        q = text[len("/deep") :].strip()
+        if not q:
+            _send(
+                chat_id,
+                "Usage: <code>/deep compare all free GPU &amp; cloud credits I can stack this week</code>\n"
+                "<i>Runs 1 packed request on Chief Orchestrator (Nemotron-3-Ultra 550B, 1M ctx) with agy-fast compression.</i>",
+            )
+        else:
+            _run_ai_search(chat_id, q, only_bookmarks=False, deep=True)
+    elif text.startswith("/budget"):
+        _send_stats(chat_id)
     elif text.startswith("/ask"):
         q = text[len("/ask") :].strip()
         if not q:

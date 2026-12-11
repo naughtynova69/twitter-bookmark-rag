@@ -311,6 +311,16 @@ async def run_one_agent(
 
 
 async def run_scouts(agent_choice: str = "all", notify: bool = True) -> dict[str, dict[str, int]]:
+    # 1 packed Chief Orchestrator (Nemotron-3-Ultra) directive cached for 4h (<=6 calls/day!)
+    try:
+        import orchestrator
+
+        directive = orchestrator.generate_fleet_directive(force=False)
+        if directive.get("executive_note"):
+            print(f"[chief-orchestrator] {directive.get('_provider','')} :: {directive['executive_note']}")
+    except Exception as exc:
+        print(f"[chief-orchestrator] directive skipped: {exc}", file=sys.stderr)
+
     client = None
     cookie_file = _load_scout_x_cookies()
     if cookie_file:

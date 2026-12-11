@@ -208,6 +208,29 @@ def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
     if not by_domain:
         lines.append("All quiet overnight, Sir — your 6 cloud agents kept scanning and blocked low-signal noise, with no new high-priority deals since midnight.")
     else:
+        # 1 packed Chief Orchestrator (Nemotron-3-Ultra) call for sharp 2-line Morning Executive Brief
+        try:
+            import jarvis_fast
+            import orchestrator
+
+            flat_overnight = [it for grp in by_domain.values() for it in grp]
+            flat_overnight.sort(key=lambda x: x["_deal_rank"], reverse=True)
+            packed, comp_stats = jarvis_fast.compress_items_for_llm(flat_overnight, max_items=20, text_budget=140, include_comments=False)
+            brief, _ = orchestrator.chief_orchestrate(
+                "You are JARVIS giving Vijay a 2-sentence morning executive summary of overnight verified deals. "
+                "Plain Telegram HTML only (<b>/<i>, no markdown tables). Highlight the #1 highest-quality/urgent item to claim first.",
+                f"Overnight compressed finds ({comp_stats['items']} items):\n{packed}",
+                role="ultra",
+                interactive=False,
+                json_mode=False,
+                max_tokens=750,
+                temperature=0.2,
+                saved_chars=max(0, comp_stats["raw_chars"] - comp_stats["compressed_chars"]),
+            )
+            if brief:
+                lines.append(f"🧠 <b>Jarvis Morning Brief:</b> {brief.strip()}\n")
+        except Exception:
+            pass
         for dom, items in by_domain.items():
             items.sort(key=lambda x: x["_deal_rank"], reverse=True)
             lines.append(f"<b>{dom} ({len(items)})</b>")

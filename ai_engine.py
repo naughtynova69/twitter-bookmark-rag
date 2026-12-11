@@ -38,9 +38,21 @@ def get_llm_client() -> OpenAI:
 
 
 def embed_text(text: str) -> list[float] | None:
-    """Optional local 384-dim ONNX embedding via fastembed ($0 API cost)."""
+    """
+    384-dim semantic vector embedding ($0, works on Vercel & GitHub Actions):
+    1) Primary: Cloudflare Workers AI @cf/baai/bge-small-en-v1.5 (~60ms HTTP, 0 Requesty calls).
+    2) Fallback: Local ONNX fastembed if installed.
+    """
     if not settings.USE_EMBEDDINGS:
         return None
+    try:
+        import orchestrator
+
+        cf_vec = orchestrator.embed_text_cloudflare(text)
+        if cf_vec is not None:
+            return cf_vec
+    except Exception:
+        pass
     global _embedder
     try:
         if _embedder is None:
@@ -421,15 +433,22 @@ EXPAND_QUERY_SYSTEM = (
 
 
 def expand_search_query(question: str) -> dict[str, Any]:
-    """$0 Exa-style neural query expansion (~200ms on gpt-oss-20b) for deep conceptual recall."""
+    """
+    Ultra-low-latency query expansion (0 Requesty calls!):
+    - Short 1-3 word queries skip LLM expansion entirely (0ms!).
+    - Longer queries use Cloudflare 8B fast (~180ms) -> Groq 20B fallback.
+    """
+    words = [w for w in re.findall(r"[a-zA-Z0-9_+-]+", question or "") if len(w) > 1]
+    if len(words) <= 3:
+        return {"keywords": (question or "").strip(), "entities": words[:3]}
     try:
-        raw = _chat(
+        import orchestrator
+
+        raw, _ = orchestrator.orchestrator_chat(
             EXPAND_QUERY_SYSTEM,
-            f"Query: {question}",
-            tier="fast",
-            temperature=0.1,
+            f"Query: {question[:180]}",
             json_mode=True,
-            max_tokens=220,
+            max_tokens=160,
         )
         data = _extract_json(raw)
         return {
@@ -478,51 +497,82 @@ def rag_answer(
     bookmarks: list[dict[str, Any]],
     graph_summary: str = "",
     profile_summary: str = "",
+    *,
+    deep: bool = False,
 ) -> str:
     from datetime import datetime, timezone
+    import jarvis_fast
 
     if not bookmarks:
         return "My apologies, Sir — I found no matching items in that timeframe. Try /web for live results!"
 
-    blocks = []
-    for idx, b in enumerate(bookmarks[:6], 1):
-        steps = "; ".join(b.get("action_steps") or [])
-        kg_facts = ", ".join(b.get("kg_facts") or [])
-        comments = b.get("top_comments") or []
-        comm_str = " | ".join(
-            f"@{c.get('author','?')}: {_compact_text(c.get('text',''), 120)}" for c in comments[:2]
-        )
-        age = _format_age(b.get("created_at") or b.get("bookmarked_at"))
-        verdict = b.get("reply_verdict") or "unconfirmed"
-        v_reason = b.get("verdict_reason") or ""
-        blocks.append(
-            f"[{idx}] @{b['author_handle']} | Posted: {age} | ReplyVerdict: {verdict}"
-            + (f" ({v_reason})" if v_reason else "")
-            + f" ({b.get('source','bookmark')}|{b['status']}|live:{b.get('live_status','?')}) "
-            f"{b.get('offer_title') or ''}\n"
-            f"Tweet: {_compact_text(b['text'], 340)}\n"
-            + (f"TopComments: {comm_str}\n" if comm_str else "")
-            + (f"PageCheck: {b['page_summary']}\n" if b.get("page_summary") else "")
-            + (f"Steps: {steps}\n" if steps else "")
-            + (f"Deadline: {b['deadline']}\n" if b.get("deadline") else "")
-            + (f"KG: {kg_facts}\n" if kg_facts else "")
-            + f"URL: {b['tweet_url']}"
-        )
+    # 1. Instant Neon Semantic/Exact Cache (<25ms, 0 API calls!)
+    top_ids = ",".join(str(b.get("tweet_id", "")) for b in bookmarks[:8])
+    cache_scope = "rag_deep" if deep else "rag_live"
+    cache_key_payload = f"{question}||{top_ids}"
+    hit = jarvis_fast.cache_get(cache_scope, cache_key_payload)
+    if hit:
+        return hit[0]
+
+    # 2. agy-fast Deterministic Compression (50-65% char reduction -> faster TTFT)
+    max_items = 15 if deep else 6
+    packed_items, comp_stats = jarvis_fast.compress_items_for_llm(
+        bookmarks,
+        max_items=max_items,
+        text_budget=260 if deep else 210,
+        include_comments=True,
+    )
+    saved_chars = max(0, comp_stats["raw_chars"] - comp_stats["compressed_chars"])
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    header = f"Current Time: {now_str}\n"
+    header = f"Now: {now_str}\n"
     if graph_summary:
-        header += f"{graph_summary}\n\n"
+        header += f"KG: {jarvis_fast.compress_text(graph_summary, 260)}\n"
     if profile_summary:
-        header += f"Vijay's Profile: {profile_summary}\n\n"
+        header += f"Profile: {jarvis_fast.compress_text(profile_summary, 220)}\n"
 
-    return _chat(
-        RAG_SYSTEM,
-        f"{header}Q: {question}\n\nRetrieved Items (always mention how fresh each item is, e.g. '3h ago'):\n" + "\n\n".join(blocks),
-        tier="smart",
-        temperature=0.25,
-        max_tokens=1100,
+    prompt = (
+        f"{header}Q: {question}\n\n"
+        f"Compressed Evidence ({comp_stats['items']} items, {comp_stats['saved_pct']}% noise stripped; always state freshness e.g. '3h ago'):\n"
+        f"{packed_items}"
     )
+
+    # 3. Tiered Model Routing:
+    #    - deep=True  -> Requesty Nemotron-3-Ultra 550B Chief Orchestrator (1 packed call, budget-guarded)
+    #    - deep=False -> Groq openai/gpt-oss-120b LPU (blazing sub-2s live latency, 0 Requesty calls!)
+    if deep:
+        import orchestrator
+
+        ans, provider = orchestrator.chief_orchestrate(
+            RAG_SYSTEM,
+            prompt,
+            role="ultra",
+            interactive=True,
+            json_mode=False,
+            max_tokens=1300,
+            temperature=0.25,
+            saved_chars=saved_chars,
+        )
+    else:
+        t0 = time.perf_counter()
+        ans = _chat(
+            RAG_SYSTEM,
+            prompt,
+            tier="smart",
+            temperature=0.25,
+            max_tokens=1100,
+        )
+        provider = f"groq:{settings.LLM_MODEL}"
+        jarvis_fast.record_api_call(
+            "groq",
+            settings.LLM_MODEL,
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            saved_chars=saved_chars,
+        )
+
+    ttl = 15 if any(k in question.lower() for k in ("latest", "today", "24h", "fresh")) else 60
+    jarvis_fast.cache_set(cache_scope, cache_key_payload, ans, provider, ttl_minutes=ttl)
+    return ans
 
 
 DIGEST_SYSTEM = (
@@ -542,28 +592,33 @@ def build_reminder_digest(
     graph_summary: str = "",
     profile_summary: str = "",
 ) -> str:
+    import jarvis_fast
+    import orchestrator
+
     if not pending_tasks:
         return "You have no pending freebie tasks right now. All caught up!"
 
-    lines = []
-    for i, t in enumerate(pending_tasks[:18], 1):
-        steps = "; ".join(t.get("action_steps") or []) or "Check tweet"
-        lines.append(
-            f"{i}. [match:{t.get('personal_score',5):.1f}|live:{t.get('live_status','?')}] "
-            f"{t.get('offer_title') or 'Offer'} — {_compact_text(t.get('offer_summary') or t.get('text',''), 140)} | "
-            f"Deadline: {t.get('deadline') or 'None'} | Steps: {steps} | {t['tweet_url']}"
-        )
-
+    packed, comp_stats = jarvis_fast.compress_items_for_llm(
+        pending_tasks,
+        max_items=20,
+        text_budget=160,
+        include_comments=False,
+    )
+    saved_chars = max(0, comp_stats["raw_chars"] - comp_stats["compressed_chars"])
     ctx = ""
     if profile_summary:
-        ctx += f"{profile_summary}\n"
+        ctx += f"Profile: {jarvis_fast.compress_text(profile_summary, 200)}\n"
     if graph_summary:
-        ctx += f"{graph_summary}\n"
+        ctx += f"KG: {jarvis_fast.compress_text(graph_summary, 200)}\n"
 
-    return _chat(
+    ans, _ = orchestrator.chief_orchestrate(
         DIGEST_SYSTEM,
-        f"{ctx}\nPending Offers:\n" + "\n".join(lines),
-        tier="smart",
-        temperature=0.25,
+        f"{ctx}\nPending Offers ({comp_stats['items']} packed, {comp_stats['saved_pct']}% compressed):\n{packed}",
+        role="ultra",
+        interactive=False,
+        json_mode=False,
         max_tokens=1200,
+        temperature=0.25,
+        saved_chars=saved_chars,
     )
+    return ans
