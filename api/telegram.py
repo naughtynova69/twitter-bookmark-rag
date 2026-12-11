@@ -65,27 +65,21 @@ def _is_authorized(chat_id: int | str) -> bool:
     return str(chat_id) == settings.TELEGRAM_CHAT_ID
 
 
-def _main_menu_kb() -> dict[str, Any]:
+def _persistent_keyboard() -> dict[str, Any]:
+    """Always-visible bottom button dock right beside the Telegram Menu button."""
     return {
-        "inline_keyboard": [
-            [
-                {"text": "🎯 For You", "callback_data": "nav:foryou:0"},
-                {"text": "🎁 Pending Freebies", "callback_data": "nav:todo:0"},
-            ],
-            [
-                {"text": "🔥 Deals (Agent 1)", "callback_data": "nav:deals:0"},
-                {"text": "🧠 Tech Intel (Agent 2)", "callback_data": "nav:intel:0"},
-            ],
-            [
-                {"text": "🕸 Graphify Map", "callback_data": "nav:insights:0"},
-                {"text": "📋 AI Digest", "callback_data": "nav:remind:0"},
-            ],
-            [
-                {"text": "📊 Live Stats", "callback_data": "nav:stats:0"},
-                {"text": "🔄 Cloud Sync", "callback_data": "nav:sync:0"},
-            ],
-        ]
+        "keyboard": [
+            [{"text": "🎯 For You"}, {"text": "🎁 Freebies"}, {"text": "🔥 Deals"}],
+            [{"text": "🧠 Intel"}, {"text": "🕸 Graphify"}, {"text": "📋 Digest"}],
+            [{"text": "📊 Stats"}, {"text": "🔄 Sync"}],
+        ],
+        "resize_keyboard": True,
+        "is_persistent": True,
     }
+
+
+def _main_menu_kb() -> dict[str, Any]:
+    return _persistent_keyboard()
 
 
 def _live_badge(status: str) -> str:
@@ -356,30 +350,29 @@ def handle_update(update: dict[str, Any]) -> None:
     chat_id = msg["chat"]["id"]
     text = msg["text"].strip()
 
-    if text.startswith("/start") or text.startswith("/menu"):
+    if text.startswith("/start") or text.startswith("/menu") or text == "🏠 Menu":
         _send(
             chat_id,
             f"⚡ <b>Vijay's 24/7 Bookmark & Cloud Scouts Command Center</b>\n\n"
-            f"Chat ID: <code>{chat_id}</code>\n"
-            f"Tap a button below or type <b>any question</b> for Exa-style neural + Knowledge Graph search!",
-            reply_markup=_main_menu_kb(),
+            f"Your permanent button bar is docked below — tap any button or type <b>any question</b> for Exa-style neural + Knowledge Graph search!",
+            reply_markup=_persistent_keyboard(),
         )
         return
 
     if not _is_authorized(chat_id):
         return
 
-    if text.startswith("/stats"):
+    if text.startswith("/stats") or text == "📊 Stats":
         _send_stats(chat_id)
-    elif text.startswith("/foryou"):
+    elif text.startswith("/foryou") or text == "🎯 For You":
         _send_paginated_list(chat_id, "foryou", 0)
-    elif text.startswith("/todo"):
+    elif text.startswith("/todo") or text == "🎁 Freebies":
         _send_paginated_list(chat_id, "todo", 0)
-    elif text.startswith("/deals"):
+    elif text.startswith("/deals") or text == "🔥 Deals":
         _send_paginated_list(chat_id, "deals", 0)
-    elif text.startswith("/intel"):
+    elif text.startswith("/intel") or text == "🧠 Intel":
         _send_paginated_list(chat_id, "intel", 0)
-    elif text.startswith("/insights"):
+    elif text.startswith("/insights") or text == "🕸 Graphify":
         _send_insights(chat_id)
     elif text.startswith("/graph"):
         topic = text[len("/graph") :].strip()
@@ -398,7 +391,7 @@ def handle_update(update: dict[str, Any]) -> None:
                 f"  {_esc(r['tweet_url'])}"
             )
         _send(chat_id, "\n\n".join(lines), reply_markup=_main_menu_kb())
-    elif text.startswith("/remind"):
+    elif text.startswith("/remind") or text == "📋 Digest":
         pending = db.list_pending_freebies(limit=18)
         digest = ai_engine.build_reminder_digest(
             pending,
@@ -406,7 +399,7 @@ def handle_update(update: dict[str, Any]) -> None:
             profile_summary=db.get_user_profile_summary(),
         )
         _send(chat_id, digest, parse_mode=None, reply_markup=_main_menu_kb())
-    elif text.startswith("/sync"):
+    elif text.startswith("/sync") or text == "🔄 Sync":
         _, status_msg = _trigger_github_sync()
         _send(chat_id, f"🔄 {_esc(status_msg)}", reply_markup=_main_menu_kb())
     elif text.startswith("/search"):
