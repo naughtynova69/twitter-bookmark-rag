@@ -17,8 +17,10 @@ ROOT = str(Path(__file__).resolve().parent.parent)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+import account_registry
 import ai_engine
 import browser_inspector
+import calm_notifier
 import db
 import evolution_engine
 import graph_analyzer
@@ -147,6 +149,13 @@ def _format_item_card(t: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     score = float(t.get("personal_score") or t.get("worthwhile_score") or 7.0)
     prio = (t.get("priority") or "medium").upper()
     badge = _live_badge(t.get("live_status") or "")
+    rv = (t.get("reply_verdict") or "unconfirmed").lower()
+    rv_badge = {
+        "working": "✅ VERIFIED WORKING",
+        "patched": "🛑 PATCHED",
+        "bait": "🚫 BAIT",
+    }.get(rv, "⚪ UNCONFIRMED")
+    rv_note = f"\n<b>🧪 Reply Check:</b> {_esc(t['verdict_reason'])}" if t.get("verdict_reason") else ""
 
     steps = t.get("action_steps") or []
     steps_block = (
@@ -181,9 +190,9 @@ def _format_item_card(t: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
     text = (
         f"<b>{title}</b>\n"
-        f"<i>Match {score:.1f}/10 · {prio} · {badge}</i>\n\n"
+        f"<i>Match {score:.1f}/10 · {prio} · {badge} · {rv_badge}</i>\n\n"
         f"<b>📝 @{handle}:</b>\n{tweet_text}"
-        f"{comment_block}{page_block}{steps_block}{deadline_block}{links_block}\n"
+        f"{rv_note}{comment_block}{page_block}{steps_block}{deadline_block}{links_block}\n"
         f"🐦 {_esc(t.get('tweet_url') or '')}"
     )
 
@@ -844,6 +853,41 @@ def handle_update(update: dict[str, Any]) -> None:
         else:
             db.set_project_pitch(pitch)
             _send(chat_id, f"✅ Updated PocketRadix pitch! Future outreach drafts will use:\n<code>{_esc(pitch)}</code>")
+    elif text.startswith("/radar"):
+        rs = account_registry.get_registry_stats()
+        top_lines = "\n".join(
+            f"  • <b>@{_esc(a['handle'])}</b> [{a['tier']}-Tier · {a['score']}/10 · {a['freebie_posts']} freebies]"
+            for a in rs["top_accounts"][:8]
+        ) or "  <i>Bootstrapping accounts...</i>"
+        _send(
+            chat_id,
+            f"📡 <b>Read-Only High-Signal Account Radar</b>\n"
+            f"<b>Registry Progress:</b> <code>{_progress_bar(int(min(100, rs['total'] / max(1, rs['target']) * 100)))}</code> ({rs['total']}/{rs['target']})\n"
+            f"• S-Tier: <b>{rs['s_tier']}</b> | A-Tier: <b>{rs['a_tier']}</b> | B-Tier: <b>{rs['b_tier']}</b> | Muted Bait: <b>{rs['muted']}</b>\n\n"
+            f"<b>🏆 Top Monitored Accounts:</b>\n{top_lines}",
+            reply_markup=_main_menu_kb(),
+        )
+    elif text.startswith("/windows"):
+        args_str = text[len("/windows") :].strip()
+        if args_str:
+            updated_w = calm_notifier.set_calm_windows(args_str.split())
+            _send(
+                chat_id,
+                f"✅ Calm notification windows updated (IST): <b>{', '.join(updated_w)}</b>\n"
+                f"<i>Zero buzzing outside these windows—except max 1/hr 🚨 Flash Alerts for fast-expiring verified SKUs!</i>",
+                reply_markup=_main_menu_kb(),
+            )
+        else:
+            cfg = calm_notifier.get_calm_settings()
+            _send(
+                chat_id,
+                f"🧘 <b>Brain-Friendly Calm Notification Windows (IST)</b>\n\n"
+                f"• <b>☀️ Calm Windows:</b> <code>{', '.join(cfg['calm_windows'])}</code>\n"
+                f"• <b>🔕 Quiet Sleep Hours:</b> <code>{cfg['quiet_start_ist']:02d}:00 – {cfg['quiet_end_ist']:02d}:00 IST</code>\n"
+                f"• <b>🚨 Flash Alerts:</b> Immediate (max 1/hr) <i>only</i> for reply-verified working SKUs (urgency ≥ 9)\n\n"
+                f"Customize anytime: <code>/windows 09:30 14:30 20:30</code>",
+                reply_markup=_main_menu_kb(),
+            )
     elif text.startswith("/evolve"):
         tuning = self_architect.get_tuning()
         if tuning.get("last_report"):
@@ -953,15 +997,29 @@ def handle_update(update: dict[str, Any]) -> None:
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        # Support exact 30-minute cloud cron nudges via GET /api/telegram?cron=nudge
+        # Brain-friendly Calm Window + Flash SKU dispatcher via Cloudflare 30-min cron
         if "cron=nudge" in (self.path or "") and settings.TELEGRAM_CHAT_ID:
-            item = db.pop_next_nudge_freebie()
-            if item:
+            decision = calm_notifier.decide_notification()
+            act = decision["action"]
+            if act == "flash_alert":
+                item = decision["item"]
                 card_text, card_kb = _format_item_card(item)
-                _send(settings.TELEGRAM_CHAT_ID, f"⏰ <b>Jarvis 30-Min Reminder, Sir:</b>\n\n{card_text}", reply_markup=card_kb)
-                body = json.dumps({"ok": True, "nudged": item["tweet_id"]}).encode("utf-8")
+                _send(
+                    settings.TELEGRAM_CHAT_ID,
+                    f"🚨 <b>FLASH SKU ALERT (Verified Working · Fast-Expiring):</b>\n\n{card_text}",
+                    reply_markup=card_kb,
+                )
+                body = json.dumps({"ok": True, "action": act, "tweet_id": item["tweet_id"]}).encode("utf-8")
+            elif act == "calm_window":
+                _send(
+                    settings.TELEGRAM_CHAT_ID,
+                    f"☀️ <b>Jarvis Calm Window Briefing ({decision['ist']} IST):</b>\n\n{_format_llm_html(decision['digest'])}",
+                    parse_mode="HTML",
+                    reply_markup=_main_menu_kb(),
+                )
+                body = json.dumps({"ok": True, "action": act, "window": decision["window"], "count": decision["count"]}).encode("utf-8")
             else:
-                body = json.dumps({"ok": True, "nudged": None}).encode("utf-8")
+                body = json.dumps({"ok": True, "action": act, "ist": decision.get("ist")}).encode("utf-8")
         else:
             body = json.dumps({"ok": True, "service": "twitter-bookmark-rag"}).encode("utf-8")
         self.send_response(200)

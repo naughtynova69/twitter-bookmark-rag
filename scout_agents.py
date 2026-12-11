@@ -116,28 +116,44 @@ def _load_scout_x_cookies() -> Path | None:
 
 
 async def _fetch_x_gentle(client: Any, query: str, count: int = 10) -> list[dict[str, Any]]:
+    """
+    2-Stage X Fetch:
+      Stage 1: product='Latest' + since:<24h> (strictly today's drops).
+      Stage 2: ONLY if Stage 1 yields < 3 clean candidates, falls back to product='Top' + since:<72h>
+               (still freshest top tweets, never stale week-old viral reposts!).
+    """
     global _X_CIRCUIT_OPEN
     if _X_CIRCUIT_OPEN or client is None or not query:
         return []
     out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     try:
         from datetime import datetime, timedelta, timezone
 
-        await asyncio.sleep(random.uniform(6.0, 10.0))
-        since_date = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%d")
-        fresh_query = f"{query} since:{since_date}" if "since:" not in query else query
-        results = await client.search_tweet(fresh_query, product="Latest", count=count)
-        for t in results or []:
-            tid = str(getattr(t, "id", ""))
-            if not tid:
-                continue
-            d = sync_bookmarks._extract_tweet_dict(t)
-            if public_harvester.is_spam(d["text"]):
-                continue
-            ext = browser_inspector.pick_offer_url(d.get("urls") or [])
-            d["canonical_url"] = public_harvester.canonicalize_url(ext) if ext else None
-            d["likes"] = int(getattr(t, "favorite_count", 0) or 0)
-            out.append(d)
+        def _collect_raw(results: Any) -> None:
+            for t in results or []:
+                tid = str(getattr(t, "id", ""))
+                if not tid or tid in seen_ids:
+                    continue
+                d = sync_bookmarks._extract_tweet_dict(t)
+                if public_harvester.is_spam(d["text"]):
+                    continue
+                ext = browser_inspector.pick_offer_url(d.get("urls") or [])
+                d["canonical_url"] = public_harvester.canonicalize_url(ext) if ext else None
+                d["likes"] = int(getattr(t, "favorite_count", 0) or 0)
+                seen_ids.add(tid)
+                out.append(d)
+
+        await asyncio.sleep(random.uniform(5.5, 9.0))
+        since_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%d")
+        q_24h = f"{query} since:{since_24h}" if "since:" not in query else query
+        _collect_raw(await client.search_tweet(q_24h, product="Latest", count=count))
+
+        if len(out) < 3 and not _X_CIRCUIT_OPEN:
+            await asyncio.sleep(random.uniform(4.5, 7.0))
+            since_72h = (datetime.now(timezone.utc) - timedelta(hours=72)).strftime("%Y-%m-%d")
+            q_72h = f"{query} since:{since_72h}" if "since:" not in query else query
+            _collect_raw(await client.search_tweet(q_72h, product="Top", count=count))
     except Exception as exc:
         msg = str(exc).lower()
         if any(code in msg for code in ("429", "403", "401", "rate limit", "locked", "challenge", "suspended")):
@@ -200,9 +216,29 @@ async def run_one_agent(
         scored = ai_engine.score_scout_batch(fresh, agent_role=key)
         kept_records: list[dict[str, Any]] = []
 
+        # Fetch top replies for top X candidates so reply_verifier can detect bait vs. working methods!
+        x_kept_candidates = [
+            t for t in fresh
+            if scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score
+            and str(t["tweet_id"]).isdigit()
+        ]
+        if client is not None and x_kept_candidates and not _X_CIRCUIT_OPEN:
+            for t in x_kept_candidates[:4]:
+                t["top_comments"] = await sync_bookmarks._fetch_top_comments(client, t["tweet_id"], t.get("author_handle", ""), limit=4)
+                await asyncio.sleep(0.5)
+
+        import account_registry
+        import reply_verifier
+
+        verdicts = reply_verifier.verify_items_batch([t for t in fresh if scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score])
+
         for t in fresh:
             s = scored[t["tweet_id"]]
             if s.get("worthwhile_score", 0) < min_score:
+                continue
+            v = verdicts.get(t["tweet_id"]) or {"reply_verdict": "unconfirmed", "verdict_reason": None, "urgency_score": 6}
+            if v["reply_verdict"] in ("bait", "patched"):
+                account_registry.register_discovered_author(t.get("author_handle", ""), t.get("author_name"), is_freebie=False, score=2.0, discovered_from=agent_id)
                 continue
             embed_input = f"{s['offer_title']}\n{s['offer_summary']}\n{t['text']}"
             embedding = ai_engine.embed_text(embed_input)
@@ -215,6 +251,16 @@ async def run_one_agent(
                 "_agent_cfg": cfg,
             }
             db.upsert_bookmark(rec)
+            reply_verifier.persist_verdicts([t], {t["tweet_id"]: v})
+            account_registry.register_discovered_author(
+                t.get("author_handle", ""),
+                t.get("author_name"),
+                is_freebie=bool(s.get("is_freebie")),
+                score=float(s.get("worthwhile_score", 7.5)),
+                discovered_from=agent_id,
+            )
+            rec["reply_verdict"] = v["reply_verdict"]
+            rec["urgency_score"] = v["urgency_score"]
             kept_records.append(rec)
 
         live_count = 0

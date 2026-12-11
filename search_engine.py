@@ -82,36 +82,69 @@ def _detect_since_hours(question: str) -> int | None:
 # MODE 2: AI Prompt / Exa-Style Neural RAG Search (Neon RRF + KG + Graphify)
 # ---------------------------------------------------------------------------
 def ai_prompt_search(question: str, only_bookmarks: bool = False) -> tuple[str, list[dict[str, Any]]]:
+    """
+    Cascading 'Latest -> Top-Recent' High-Signal Search:
+      - Pass 1 (when 'latest/today/24h' asked): Strictly last 24h + worthwhile (>=7) + non-bait/non-patched
+        + genuine on-topic match (no unrelated filler!).
+      - Pass 2 (Top-Recent fallback): Triggered ONLY if Pass 1 yields < 3 worthwhile on-topic matches;
+        searches Top worthwhile items within the last 7 days ranked by freshness x quality, and labels them clearly.
+    """
     since_hours = _detect_since_hours(question)
     expanded = ai_engine.expand_search_query(question)
     q_vec = ai_engine.embed_text(question)
 
-    def _collect(hours: int | None) -> list[dict[str, Any]]:
+    def _collect(hours: int | None, min_w: int | None, strict_match: bool) -> list[dict[str, Any]]:
         seen: dict[str, dict[str, Any]] = {}
         for q_str in (question, expanded["keywords"]):
             if not q_str:
                 continue
-            for row in db.search_bookmarks(q_str, q_vec, limit=6, only_bookmarks=only_bookmarks, since_hours=hours):
+            rows = db.search_bookmarks(
+                q_str,
+                q_vec,
+                limit=6,
+                only_bookmarks=only_bookmarks,
+                since_hours=hours,
+                min_worthwhile=min_w,
+                exclude_bad_verdicts=True,
+                allow_unmatched_fallback=not strict_match,
+            )
+            for row in rows:
                 tid = row["tweet_id"]
                 if tid not in seen or float(row.get("score") or 0) > float(seen[tid].get("score") or 0):
                     seen[tid] = row
         return sorted(
             seen.values(),
             key=lambda r: (
+                r.get("reply_verdict") == "working",
                 float(r.get("score") or 0),
                 (r.get("created_at") or r.get("bookmarked_at")).timestamp() if (r.get("created_at") or r.get("bookmarked_at")) else 0,
             ),
             reverse=True,
         )[:5]
 
-    matches = _collect(since_hours)
     window_note = ""
     if since_hours == 24:
-        if matches:
-            window_note = " (Strictly filtered to the last 24 hours)"
+        # Pass 1: strict 24h + worthwhile (>=7) + genuinely on-topic (no unrelated filler!)
+        fresh_24h = _collect(hours=24, min_w=7, strict_match=True)
+        if len(fresh_24h) >= 3:
+            matches = fresh_24h
+            window_note = " (Strictly verified worthwhile items from the last 24 hours; bait & patched excluded)"
         else:
-            matches = _collect(48)
-            window_note = " (Nothing matched in the last 24h; showing closest items from the last 48h)"
+            # Pass 2: Top-Recent fallback (last 7 days, worthwhile >=7, sorted by freshness x quality)
+            top_recent = _collect(hours=168, min_w=7, strict_match=True)
+            merged: dict[str, dict[str, Any]] = {m["tweet_id"]: m for m in fresh_24h}
+            for m in top_recent:
+                if m["tweet_id"] not in merged:
+                    merged[m["tweet_id"]] = m
+            matches = list(merged.values())[:5]
+            if not matches:
+                matches = _collect(hours=None, min_w=7, strict_match=False)
+            window_note = (
+                f" (Found {len(fresh_24h)} worthwhile on-topic item(s) in the last 24h; "
+                f"supplemented with Top-Recent verified matches ranked by freshness)"
+            )
+    else:
+        matches = _collect(hours=since_hours, min_w=None, strict_match=False)
 
     g_sum = graph_analyzer.get_cached_summary()
     p_sum = db.get_user_profile_summary()

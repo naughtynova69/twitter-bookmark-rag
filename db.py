@@ -287,13 +287,17 @@ def list_pending_freebies(limit: int = 20, offset: int = 0) -> list[dict[str, An
     sql = """
     SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
            deadline, priority, status, live_status, page_summary, top_comments,
-           personal_score, worthwhile_score, source, tweet_url, urls, bookmarked_at
+           reply_verdict, verdict_reason, urgency_score,
+           personal_score, worthwhile_score, source, tweet_url, urls, created_at, bookmarked_at
     FROM bookmarks
-    WHERE is_freebie = TRUE AND status = 'todo' AND live_status <> 'expired'
+    WHERE is_freebie = TRUE AND status = 'todo'
+      AND live_status <> 'expired'
+      AND reply_verdict NOT IN ('bait', 'patched')
     ORDER BY
+        CASE reply_verdict WHEN 'working' THEN 1 ELSE 2 END,
+        urgency_score DESC,
         personal_score DESC,
         CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
-        CASE live_status WHEN 'active' THEN 1 WHEN 'gated' THEN 2 WHEN 'waitlist' THEN 3 ELSE 4 END,
         bookmarked_at DESC
     LIMIT %s OFFSET %s;
     """
@@ -302,14 +306,20 @@ def list_pending_freebies(limit: int = 20, offset: int = 0) -> list[dict[str, An
 
 
 def list_for_you(limit: int = 8, offset: int = 0) -> list[dict[str, Any]]:
-    """Personalized top picks ranked by Vijay's timeline & feedback algorithm."""
+    """Personalized top picks ranked by Vijay's timeline & feedback algorithm (excludes bait/patched)."""
     sql = """
     SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
            deadline, priority, status, live_status, page_summary, top_comments,
-           personal_score, worthwhile_score, source, category, tweet_url, urls, bookmarked_at
+           reply_verdict, verdict_reason, urgency_score,
+           personal_score, worthwhile_score, source, category, tweet_url, urls, created_at, bookmarked_at
     FROM bookmarks
-    WHERE status NOT IN ('done', 'ignored', 'expired') AND live_status <> 'expired'
-    ORDER BY personal_score DESC, bookmarked_at DESC
+    WHERE status NOT IN ('done', 'ignored', 'expired')
+      AND live_status <> 'expired'
+      AND reply_verdict NOT IN ('bait', 'patched')
+    ORDER BY
+        CASE reply_verdict WHEN 'working' THEN 1 ELSE 2 END,
+        personal_score DESC,
+        COALESCE(created_at, bookmarked_at) DESC
     LIMIT %s OFFSET %s;
     """
     with get_conn() as conn:
@@ -534,10 +544,13 @@ def search_bookmarks(
     only_freebies: bool = False,
     only_bookmarks: bool = False,
     since_hours: int | None = None,
+    min_worthwhile: int | None = None,
+    exclude_bad_verdicts: bool = True,
+    allow_unmatched_fallback: bool = True,
 ) -> list[dict[str, Any]]:
     """
     Single-query 4-Signal Reciprocal Rank Fusion (RRF) Hybrid + Knowledge Graph Search
-    with time-decay recency boost and optional strict `since_hours` (e.g. 24h for 'latest').
+    with time-decay recency boost, bait/patched exclusion, and strict `since_hours` + `min_worthwhile`.
     """
     vec_str = format_vector(query_embedding)
     extra_parts = []
@@ -545,6 +558,10 @@ def search_bookmarks(
         extra_parts.append("AND is_freebie = TRUE")
     if only_bookmarks:
         extra_parts.append("AND source = 'bookmark'")
+    if exclude_bad_verdicts:
+        extra_parts.append("AND reply_verdict NOT IN ('bait', 'patched') AND live_status <> 'expired'")
+    if min_worthwhile is not None:
+        extra_parts.append("AND worthwhile_score >= %(min_worthwhile)s")
     if since_hours is not None:
         extra_parts.append("AND COALESCE(created_at, bookmarked_at) >= NOW() - make_interval(hours => %(since_hours)s)")
     freebie_clause = " ".join(extra_parts)
@@ -552,6 +569,9 @@ def search_bookmarks(
         freebie_clause
         .replace("is_freebie", "b.is_freebie")
         .replace("source", "b.source")
+        .replace("reply_verdict", "b.reply_verdict")
+        .replace("live_status", "b.live_status")
+        .replace("worthwhile_score", "b.worthwhile_score")
         .replace("created_at", "b.created_at")
         .replace("bookmarked_at", "b.bookmarked_at")
     )
@@ -629,10 +649,12 @@ def search_bookmarks(
            b.is_freebie, b.category, b.offer_title, b.offer_summary,
            b.action_steps, b.deadline, b.priority, b.status,
            b.live_status, b.page_summary, b.top_comments, b.personal_score,
+           b.worthwhile_score, b.reply_verdict, b.verdict_reason, b.urgency_score,
            b.source, b.created_at, b.bookmarked_at,
            (
              f.rrf_score
-             + (0.006 / (1.0 + GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - COALESCE(b.created_at, b.bookmarked_at))) / 86400.0)))
+             + (0.012 / (1.0 + GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - COALESCE(b.created_at, b.bookmarked_at))) / 86400.0)))
+             + CASE WHEN b.reply_verdict = 'working' THEN 0.008 ELSE 0.0 END
            ) AS score,
            COALESCE(
                (SELECT json_agg(e.relation || ':' || n.name)
@@ -646,18 +668,26 @@ def search_bookmarks(
     ORDER BY score DESC, COALESCE(b.created_at, b.bookmarked_at) DESC
     LIMIT %(limit)s;
     """
-    params = {"q": query, "like": f"%{query}%", "vec": vec_str, "limit": limit, "since_hours": since_hours}
+    params = {
+        "q": query,
+        "like": f"%{query}%",
+        "vec": vec_str,
+        "limit": limit,
+        "since_hours": since_hours,
+        "min_worthwhile": min_worthwhile,
+    }
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
-        if rows:
+        if rows or not allow_unmatched_fallback:
             return rows
-        # Fallback: return most recent items within the same window
+        # Fallback: return most recent worthwhile items within the same window
         return conn.execute(
             f"""
             SELECT b.tweet_id, b.author_handle, b.text, b.tweet_url, b.urls,
                    b.is_freebie, b.category, b.offer_title, b.offer_summary,
                    b.action_steps, b.deadline, b.priority, b.status,
                    b.live_status, b.page_summary, b.top_comments, b.personal_score,
+                   b.worthwhile_score, b.reply_verdict, b.verdict_reason, b.urgency_score,
                    b.source, b.created_at, b.bookmarked_at,
                    0.0 AS score,
                    COALESCE(

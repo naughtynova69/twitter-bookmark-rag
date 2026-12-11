@@ -493,8 +493,12 @@ def rag_answer(
             f"@{c.get('author','?')}: {_compact_text(c.get('text',''), 120)}" for c in comments[:2]
         )
         age = _format_age(b.get("created_at") or b.get("bookmarked_at"))
+        verdict = b.get("reply_verdict") or "unconfirmed"
+        v_reason = b.get("verdict_reason") or ""
         blocks.append(
-            f"[{idx}] @{b['author_handle']} | Posted: {age} ({b.get('source','bookmark')}|{b['status']}|live:{b.get('live_status','?')}) "
+            f"[{idx}] @{b['author_handle']} | Posted: {age} | ReplyVerdict: {verdict}"
+            + (f" ({v_reason})" if v_reason else "")
+            + f" ({b.get('source','bookmark')}|{b['status']}|live:{b.get('live_status','?')}) "
             f"{b.get('offer_title') or ''}\n"
             f"Tweet: {_compact_text(b['text'], 340)}\n"
             + (f"TopComments: {comm_str}\n" if comm_str else "")

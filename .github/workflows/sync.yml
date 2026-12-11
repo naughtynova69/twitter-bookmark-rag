@@ -59,5 +59,4 @@ jobs:
             python sync_bookmarks.py --backfill 5 --no-notify
           else
             python sync_bookmarks.py --backfill 1
-            python sync_bookmarks.py --nudge
           fi
