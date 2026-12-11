@@ -2,8 +2,8 @@ name: 24/7 5-Agent Cloud Fleet (AI, VPS, VPN, HW/IoT, SWE/Learn)
 
 on:
   schedule:
-    # Account-safe 3-hour sweep (gentle X pacing + zero-ban-risk HN/Reddit feeds)
-    - cron: '17 */3 * * *'
+    # 24/7 continuous 2-hour sweep (6 Cloud Agents + HN/GitHub/Reddit/Dev.to/LowEndBox)
+    - cron: '15 */2 * * *'
   workflow_dispatch:
     inputs:
       agent:
