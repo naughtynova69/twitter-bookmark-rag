@@ -60,7 +60,12 @@ def _tg_call(method: str, payload: dict[str, Any]) -> None:
     if not settings.TELEGRAM_BOT_TOKEN:
         return
     with httpx.Client(timeout=15.0) as client:
-        client.post(f"{TG_API}/{method}", json=payload)
+        resp = client.post(f"{TG_API}/{method}", json=payload)
+        if resp.status_code != 200 and payload.get("parse_mode"):
+            fallback = {k: v for k, v in payload.items() if k != "parse_mode"}
+            resp = client.post(f"{TG_API}/{method}", json=fallback)
+        if resp.status_code != 200:
+            print(f"[telegram] {method} error {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
 
 
 def _send(

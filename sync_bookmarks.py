@@ -182,19 +182,25 @@ async def send_telegram_alert(bookmark: dict[str, Any]) -> bool:
         return resp.status_code == 200
 
 
-async def send_telegram_text(text: str) -> bool:
+async def send_telegram_text(text: str, parse_mode: str | None = "HTML") -> bool:
     if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_CHAT_ID:
         return False
     url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload: dict[str, Any] = {
+        "chat_id": settings.TELEGRAM_CHAT_ID,
+        "text": text[:4000],
+        "disable_web_page_preview": True,
+    }
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(
-            url,
-            json={
-                "chat_id": settings.TELEGRAM_CHAT_ID,
-                "text": text[:4000],
-                "disable_web_page_preview": True,
-            },
-        )
+        resp = await client.post(url, json=payload)
+        if resp.status_code != 200 and parse_mode:
+            # Auto-fallback to plain text so a reminder is NEVER dropped
+            payload.pop("parse_mode", None)
+            resp = await client.post(url, json=payload)
+        if resp.status_code != 200:
+            print(f"[telegram] send failed {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
         return resp.status_code == 200
 
 
@@ -304,11 +310,11 @@ async def sync_once(
 async def send_digest() -> str:
     import graph_analyzer
 
-    pending = db.list_pending_freebies(limit=20)
+    pending = db.list_pending_freebies(limit=10)
     g_sum = graph_analyzer.get_cached_summary()
     p_sum = db.get_user_profile_summary()
     digest = ai_engine.build_reminder_digest(pending, graph_summary=g_sum, profile_summary=p_sum)
-    await send_telegram_text("📋 Your Personalized Freebie Digest\n\n" + digest)
+    await send_telegram_text("📋 <b>Your Top 10 Priority Freebie Reminders</b>\n\n" + digest, parse_mode="HTML")
     return digest
 
 

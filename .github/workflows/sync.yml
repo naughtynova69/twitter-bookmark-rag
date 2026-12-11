@@ -4,8 +4,8 @@ on:
   schedule:
     # Account-safe 30-minute incremental bookmark sync (~48 lightweight reads/day)
     - cron: '*/30 * * * *'
-    # Daily 9:00 AM IST (03:30 UTC) Telegram reminder digest
-    - cron: '30 3 * * *'
+    # 3x Daily Reminder Digests in IST: 9:00 AM (03:30 UTC), 2:00 PM (08:30 UTC), 8:00 PM (14:30 UTC)
+    - cron: '30 3,8,14 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -51,7 +51,7 @@ jobs:
           COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
           VERIFY_OFFER_PAGES: 'true'
         run: |
-          if [ "${{ github.event.schedule }}" = "30 3 * * *" ] || [ "${{ inputs.mode }}" = "digest" ]; then
+          if [ "${{ github.event.schedule }}" = "30 3,8,14 * * *" ] || [ "${{ inputs.mode }}" = "digest" ]; then
             python sync_bookmarks.py --digest
           elif [ "${{ inputs.mode }}" = "full_backfill" ]; then
             python sync_bookmarks.py --full-backfill
