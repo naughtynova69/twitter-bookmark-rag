@@ -447,6 +447,55 @@ def list_by_source(source: str, limit: int = 12, offset: int = 0) -> list[dict[s
         return conn.execute(sql, (source, limit, offset)).fetchall()
 
 
+def record_agent_run(
+    agent_id: str,
+    agent_name: str,
+    emoji: str,
+    *,
+    status: str,
+    scanned: int = 0,
+    kept: int = 0,
+    notified: int = 0,
+    schedule_label: str = "Every 2h (24/7)",
+    last_error: str | None = None,
+) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO agent_runs (
+                agent_id, agent_name, emoji, schedule_label, status,
+                last_scanned, last_kept, last_notified, total_runs, last_error, last_run_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 1, %s, NOW())
+            ON CONFLICT (agent_id) DO UPDATE SET
+                agent_name = EXCLUDED.agent_name,
+                emoji = EXCLUDED.emoji,
+                schedule_label = EXCLUDED.schedule_label,
+                status = EXCLUDED.status,
+                last_scanned = EXCLUDED.last_scanned,
+                last_kept = EXCLUDED.last_kept,
+                last_notified = EXCLUDED.last_notified,
+                total_runs = agent_runs.total_runs + 1,
+                last_error = EXCLUDED.last_error,
+                last_run_at = NOW();
+            """,
+            (agent_id, agent_name, emoji, schedule_label, status, scanned, kept, notified, last_error),
+        )
+        conn.commit()
+
+
+def get_agent_dashboard() -> list[dict[str, Any]]:
+    """Return live telemetry + total DB finds per cloud agent."""
+    with get_conn() as conn:
+        return conn.execute(
+            """
+            SELECT a.*,
+                   (SELECT COUNT(*) FROM bookmarks b WHERE b.source = a.agent_id AND b.live_status <> 'expired') AS total_items
+            FROM agent_runs a
+            ORDER BY a.agent_id;
+            """
+        ).fetchall()
+
+
 def get_stats() -> dict[str, int]:
     with get_conn() as conn:
         row = conn.execute(
@@ -454,15 +503,21 @@ def get_stats() -> dict[str, int]:
             SELECT
                 COUNT(*) AS total,
                 COUNT(*) FILTER (WHERE source = 'bookmark') AS bookmarks_total,
-                COUNT(*) FILTER (WHERE source = 'agent_deals') AS scout_deals,
-                COUNT(*) FILTER (WHERE source = 'agent_intel') AS scout_intel,
+                COUNT(*) FILTER (WHERE source IN ('agent_deals', 'agent_ai', 'agent_cloud', 'agent_vpn', 'agent_hw', 'agent_learn', 'agent_intel')) AS scouts_total,
+                COUNT(*) FILTER (WHERE source = 'agent_ai') AS agent_ai,
+                COUNT(*) FILTER (WHERE source = 'agent_cloud') AS agent_cloud,
+                COUNT(*) FILTER (WHERE source = 'agent_vpn') AS agent_vpn,
+                COUNT(*) FILTER (WHERE source = 'agent_hw') AS agent_hw,
+                COUNT(*) FILTER (WHERE source = 'agent_learn') AS agent_learn,
                 COUNT(*) FILTER (WHERE is_freebie) AS freebies,
                 COUNT(*) FILTER (WHERE is_freebie AND status = 'todo' AND live_status <> 'expired') AS pending,
                 COUNT(*) FILTER (WHERE is_freebie AND status = 'done') AS completed,
                 COUNT(*) FILTER (WHERE live_status = 'active') AS verified_active,
                 COUNT(*) FILTER (WHERE live_status = 'expired' OR status = 'expired') AS expired,
+                COUNT(*) FILTER (WHERE jsonb_array_length(top_comments) > 0) AS with_comments,
                 (SELECT COUNT(*) FROM kg_entities) AS kg_entities,
-                (SELECT COUNT(*) FROM kg_edges) AS kg_edges
+                (SELECT COUNT(*) FROM kg_edges) AS kg_edges,
+                (SELECT COUNT(*) FROM agent_runs WHERE status = 'ok') AS active_agents
             FROM bookmarks;
             """
         ).fetchone()

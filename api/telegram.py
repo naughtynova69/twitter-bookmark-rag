@@ -69,13 +69,28 @@ def _persistent_keyboard() -> dict[str, Any]:
     """Always-visible bottom button dock right beside the Telegram Menu button."""
     return {
         "keyboard": [
-            [{"text": "🎯 For You"}, {"text": "🎁 Freebies"}, {"text": "🔥 Deals"}],
-            [{"text": "🧠 Intel"}, {"text": "🕸 Graphify"}, {"text": "📋 Digest"}],
-            [{"text": "📊 Stats"}, {"text": "🔄 Sync"}],
+            [{"text": "🎯 For You"}, {"text": "🤖 Agents"}, {"text": "🎁 Freebies"}],
+            [{"text": "🤖 AI"}, {"text": "☁️ VPS"}, {"text": "🛡 VPN"}],
+            [{"text": "🔧 HW & IoT"}, {"text": "📚 Learn"}, {"text": "🕸 Graphify"}],
+            [{"text": "📋 Digest"}, {"text": "📊 Stats"}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
     }
+
+
+def _progress_bar(pct: int, width: int = 10) -> str:
+    filled = max(0, min(width, round(pct / 100 * width)))
+    return "█" * filled + "░" * (width - filled) + f" {pct}%"
+
+
+AGENT_META = [
+    ("agent_ai", "🤖", "AI & Frontier Models", "/ai"),
+    ("agent_cloud", "☁️", "VPS, Cloud & Hosting", "/vps"),
+    ("agent_vpn", "🛡", "VPN, Privacy & Network", "/vpn"),
+    ("agent_hw", "🔧", "Hardware, IoT & Embedded", "/hw"),
+    ("agent_learn", "📚", "SWE, Systems & Learning", "/learn"),
+]
 
 
 def _main_menu_kb() -> dict[str, Any]:
@@ -154,19 +169,34 @@ def _format_item_card(t: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 def _send_paginated_list(chat_id: int | str, kind: str, offset: int = 0) -> None:
     if kind == "foryou":
         items = db.list_for_you(limit=PAGE_SIZE, offset=offset)
-        header = "🎯 <b>Top Picks For You</b> (Ranked by your X timeline + feedback)"
+        header = "🎯 <b>Top Picks For You</b> (Ranked by your X activity + feedback)"
     elif kind == "todo":
         items = db.list_pending_freebies(limit=PAGE_SIZE, offset=offset)
         header = "🎁 <b>Pending Verified Freebies</b>"
+    elif kind == "agent_ai":
+        items = db.list_by_source("agent_ai", limit=PAGE_SIZE, offset=offset)
+        header = "🤖 <b>Agent 1 — AI & Frontier Models</b>"
+    elif kind == "agent_cloud":
+        items = db.list_by_source("agent_cloud", limit=PAGE_SIZE, offset=offset)
+        header = "☁️ <b>Agent 2 — VPS, Cloud & Hosting Deals</b>"
+    elif kind == "agent_vpn":
+        items = db.list_by_source("agent_vpn", limit=PAGE_SIZE, offset=offset)
+        header = "🛡 <b>Agent 3 — VPN, Privacy & Network Deals</b>"
+    elif kind == "agent_hw":
+        items = db.list_by_source("agent_hw", limit=PAGE_SIZE, offset=offset)
+        header = "🔧 <b>Agent 4 — Hardware, IoT & Embedded</b>"
+    elif kind == "agent_learn":
+        items = db.list_by_source("agent_learn", limit=PAGE_SIZE, offset=offset)
+        header = "📚 <b>Agent 5 — SWE, Systems & Learning</b>"
     elif kind == "deals":
         items = db.list_by_source("agent_deals", limit=PAGE_SIZE, offset=offset)
-        header = "🔥 <b>Cloud Agent 1 — Worthwhile Deals & Freebies</b>"
+        header = "🔥 <b>Cloud Deals & Freebies</b>"
     else:
         items = db.list_by_source("agent_intel", limit=PAGE_SIZE, offset=offset)
-        header = "🧠 <b>Cloud Agent 2 — AI / ML / SWE / Hardware / IoT Intel</b>"
+        header = "🧠 <b>Cloud Tech Intel</b>"
 
     if not items:
-        _send(chat_id, f"{header}\n\nNothing more here! Tap /menu to switch views.", reply_markup=_main_menu_kb())
+        _send(chat_id, f"{header}\n\nNo items yet — this cloud agent is scheduled every 2h 24/7!", reply_markup=_main_menu_kb())
         return
 
     _send(chat_id, f"{header} (showing {offset + 1}–{offset + len(items)})")
@@ -179,8 +209,65 @@ def _send_paginated_list(chat_id: int | str, kind: str, offset: int = 0) -> None
         nav_row.append({"text": "⬅️ Prev", "callback_data": f"nav:{kind}:{offset - PAGE_SIZE}"})
     if len(items) == PAGE_SIZE:
         nav_row.append({"text": "Next ➡️", "callback_data": f"nav:{kind}:{offset + PAGE_SIZE}"})
-    nav_row.append({"text": "🏠 Menu", "callback_data": "nav:menu:0"})
+    nav_row.append({"text": "🤖 Agents", "callback_data": "nav:agents:0"})
     _send(chat_id, "Navigate:", reply_markup={"inline_keyboard": [nav_row]})
+
+
+def _send_agents_dashboard(chat_id: int | str) -> None:
+    """Stark-grade Web Agents Mission Control UI with live Automation Fullness meter."""
+    s = db.get_stats()
+    runs = {r["agent_id"]: r for r in db.get_agent_dashboard()}
+    has_graph = bool(graph_analyzer.get_cached_summary())
+    has_profile = bool(db.get_user_profile_summary())
+
+    # Compute Automation Fullness (0-100%)
+    online_agents = sum(1 for aid, *_ in AGENT_META if runs.get(aid, {}).get("status") == "ok")
+    agent_pct = (online_agents / len(AGENT_META)) * 40.0
+    verify_pct = min(20.0, (s["verified_active"] / max(1, s["freebies"])) * 35.0) if s["freebies"] else 10.0
+    graph_pct = 20.0 if has_graph else 0.0
+    profile_pct = 20.0 if has_profile else 0.0
+    fullness = min(100, int(round(agent_pct + verify_pct + graph_pct + profile_pct)))
+
+    lines = [
+        "🛰 <b>24/7 Cloud Web Agents — Mission Control</b>",
+        f"<b>Automation Fullness:</b> <code>{_progress_bar(fullness)}</code>",
+        f"<i>Cloud Fleet: {online_agents}/5 Agents Online · Sync Every 15m · Scouts Every 2h</i>\n",
+    ]
+
+    for aid, emoji, name, cmd in AGENT_META:
+        r = runs.get(aid)
+        if r:
+            st = "🟢 ONLINE" if r["status"] == "ok" else "🔴 ERROR"
+            meta = (
+                f"{st} · Saved: <b>{r['total_items']}</b> · "
+                f"Last run: {r['last_scanned']}→{r['last_kept']} kept ({r['total_runs']} runs)"
+            )
+        else:
+            meta = "🟡 STARTING (first 24/7 run queued)"
+        lines.append(f"{emoji} <b>{name}</b> ({cmd})\n   {meta}")
+
+    lines.append(
+        f"\n⚙️ <b>Core Engines:</b>\n"
+        f"• 🔖 Bookmark Sync: <b>{s['bookmarks_total']}</b> synced (15m cron + 9AM IST digest)\n"
+        f"• 🕸 Graphify DB Map: <b>{s['kg_entities']}</b> entities / <b>{s['kg_edges']}</b> edges\n"
+        f"• 💬 Comments Enriched: <b>{s['with_comments']}</b> items"
+    )
+
+    inline_kb = {
+        "inline_keyboard": [
+            [
+                {"text": "🤖 AI", "callback_data": "nav:agent_ai:0"},
+                {"text": "☁️ VPS", "callback_data": "nav:agent_cloud:0"},
+                {"text": "🛡 VPN", "callback_data": "nav:agent_vpn:0"},
+            ],
+            [
+                {"text": "🔧 HW & IoT", "callback_data": "nav:agent_hw:0"},
+                {"text": "📚 Learn", "callback_data": "nav:agent_learn:0"},
+                {"text": "🎯 For You", "callback_data": "nav:foryou:0"},
+            ],
+        ]
+    }
+    _send(chat_id, "\n".join(lines), reply_markup=inline_kb)
 
 
 def _send_insights(chat_id: int | str) -> None:
@@ -221,13 +308,16 @@ def _send_stats(chat_id: int | str) -> None:
     s = db.get_stats()
     _send(
         chat_id,
-        f"📊 <b>Bookmark RAG + Cloud Scouts Stats</b>\n\n"
+        f"📊 <b>Bookmark RAG + 5-Agent Cloud Fleet Stats</b>\n\n"
         f"• <b>Total items:</b> {s['total']}\n"
-        f"  ├ Your bookmarks: {s['bookmarks_total']}\n"
-        f"  ├ Agent 1 (Deals): {s['scout_deals']}\n"
-        f"  └ Agent 2 (Tech Intel): {s['scout_intel']}\n"
+        f"  ├ 🔖 Your bookmarks: {s['bookmarks_total']}\n"
+        f"  ├ 🤖 AI Agent: {s['agent_ai']}\n"
+        f"  ├ ☁️ VPS & Cloud: {s['agent_cloud']}\n"
+        f"  ├ 🛡 VPN & Privacy: {s['agent_vpn']}\n"
+        f"  ├ 🔧 Hardware & IoT: {s['agent_hw']}\n"
+        f"  └ 📚 SWE & Learn: {s['agent_learn']}\n"
         f"• <b>Pending freebies:</b> {s['pending']} (🟢 Live: {s['verified_active']} | 🔴 Expired: {s['expired']})\n"
-        f"• <b>Completed:</b> {s['completed']}\n"
+        f"• <b>Comments scanned:</b> {s['with_comments']} | <b>Completed:</b> {s['completed']}\n"
         f"• <b>Knowledge Graph:</b> {s['kg_entities']} entities, {s['kg_edges']} edges",
         reply_markup=_main_menu_kb(),
     )
@@ -285,8 +375,10 @@ def handle_update(update: dict[str, Any]) -> None:
             _, view, off_str = parts
             offset = int(off_str) if off_str.isdigit() else 0
             if view == "menu":
-                _send(chat_id, "⚡ <b>Vijay's Bookmark & Cloud Scouts Command Center</b>", reply_markup=_main_menu_kb())
-            elif view in ("foryou", "todo", "deals", "intel"):
+                _send(chat_id, "⚡ <b>Vijay's 5-Agent Cloud Command Center</b>", reply_markup=_main_menu_kb())
+            elif view == "agents":
+                _send_agents_dashboard(chat_id)
+            elif view in ("foryou", "todo", "deals", "intel", "agent_ai", "agent_cloud", "agent_vpn", "agent_hw", "agent_learn"):
                 _send_paginated_list(chat_id, view, offset)
             elif view == "insights":
                 _send_insights(chat_id)
@@ -364,10 +456,22 @@ def handle_update(update: dict[str, Any]) -> None:
 
     if text.startswith("/stats") or text == "📊 Stats":
         _send_stats(chat_id)
+    elif text.startswith("/agents") or text == "🤖 Agents":
+        _send_agents_dashboard(chat_id)
     elif text.startswith("/foryou") or text == "🎯 For You":
         _send_paginated_list(chat_id, "foryou", 0)
     elif text.startswith("/todo") or text == "🎁 Freebies":
         _send_paginated_list(chat_id, "todo", 0)
+    elif text.startswith("/ai") or text == "🤖 AI":
+        _send_paginated_list(chat_id, "agent_ai", 0)
+    elif text.startswith("/vps") or text == "☁️ VPS":
+        _send_paginated_list(chat_id, "agent_cloud", 0)
+    elif text.startswith("/vpn") or text == "🛡 VPN":
+        _send_paginated_list(chat_id, "agent_vpn", 0)
+    elif text.startswith("/hw") or text == "🔧 HW & IoT":
+        _send_paginated_list(chat_id, "agent_hw", 0)
+    elif text.startswith("/learn") or text == "📚 Learn":
+        _send_paginated_list(chat_id, "agent_learn", 0)
     elif text.startswith("/deals") or text == "🔥 Deals":
         _send_paginated_list(chat_id, "deals", 0)
     elif text.startswith("/intel") or text == "🧠 Intel":

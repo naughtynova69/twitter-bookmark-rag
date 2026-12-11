@@ -1,20 +1,23 @@
-name: 24/7 Cloud Discovery Agents (Deals + Tech Intel)
+name: 24/7 5-Agent Cloud Fleet (AI, VPS, VPN, HW/IoT, SWE/Learn)
 
 on:
   schedule:
-    # Runs every 2 hours 24/7 (~150 min/mo, well within GitHub's 2,000-min free private tier)
+    # Runs every 2 hours 24/7 (~350 min/mo, well within GitHub's 2,000-min free private tier)
     - cron: '17 */2 * * *'
   workflow_dispatch:
     inputs:
       agent:
-        description: 'Which cloud scout agent to run'
+        description: 'Which cloud web agent to run'
         required: false
-        default: 'both'
+        default: 'all'
         type: choice
         options:
-          - both
-          - deals
-          - intel
+          - all
+          - ai
+          - cloud
+          - vpn
+          - hw
+          - learn
 
 concurrency:
   group: twitter-cloud-scouts
@@ -23,7 +26,7 @@ concurrency:
 jobs:
   scout:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
@@ -48,7 +51,7 @@ jobs:
           COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
           VERIFY_OFFER_PAGES: 'true'
         run: |
-          python scout_agents.py --agent "${{ inputs.agent || 'both' }}"
+          python scout_agents.py --agent "${{ inputs.agent || 'all' }}"
           python sync_bookmarks.py --enrich-comments 15
           python graph_analyzer.py
           python profile_engine.py

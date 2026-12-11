@@ -302,33 +302,61 @@ def verify_offer_page(offer_title: str, url: str, page_text: str) -> dict[str, A
         }
 
 
-SCOUT_DEALS_SYSTEM = (
-    "You are Agent 1 (Deals & Freebies Hunter) for Vijay (interested in SWE, AI/ML, Hardware, IoT, Dev Tools).\n"
-    "Strictly filter out spam, crypto scams, referral junk, vague engagement bait, or paid ads.\n"
-    "Score each tweet 0-10 on how genuinely worthwhile it is (8-10 = real free API credits, free pro plan, "
-    "hardware/GPU/IoT giveaway, top free course/book, dev perk; 0-6 = noise/spam/low value).\n"
-    'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"credits|freebie|tool|course|hardware|giveaway",'
-    '"t":"4-9 word title","s":"1-sentence summary","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
-    '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
-)
+SCOUT_PROMPTS = {
+    "ai": (
+        "You are Agent 1 (AI & Frontier Models Hunter) for Vijay.\n"
+        "Find genuinely worthwhile new AI models, open-weight releases, free LLM/GPU API credits, AI coding agents, "
+        "MCP servers, and free AI pro trials. Strictly reject crypto scams, hype threads, and paid ads.\n"
+        "Score 0-10 (8-10 = major new AI release, real free API/GPU credits, or killer open-source AI tool; 0-6 = noise).\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"ai_credits|ai_model|ai_tool|mcp",'
+        '"t":"4-9 word title","s":"1-sentence takeaway","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
+        '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
+    ),
+    "cloud": (
+        "You are Agent 2 (VPS, Cloud & Hosting Deals Hunter) for Vijay.\n"
+        "Find genuinely worthwhile free or dirt-cheap VPS deals, $0 cloud credits (AWS/GCP/Azure/Oracle/Cloudflare/Vercel/Neon/Hetzner/RackNerd), "
+        "free domains, student cloud packs, and generous free hosting tiers. Reject scams/spam.\n"
+        "Score 0-10 (8-10 = real free/cheap VPS, cloud credits, or generous free tier; 0-6 = noise).\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"vps|cloud_credits|hosting|domain",'
+        '"t":"4-9 word title","s":"1-sentence deal summary","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
+        '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
+    ),
+    "vpn": (
+        "You are Agent 3 (VPN, Privacy & Network Deals Hunter) for Vijay.\n"
+        "Find genuinely worthwhile free or cheap VPN deals (Mullvad, Proton, Windscribe, Tailscale, WireGuard, Cloudflare WARP, "
+        "student/promo VPN offers), free proxy/tunneling tools, and privacy/security deals. Reject shady/scam VPN spam.\n"
+        "Score 0-10 (8-10 = trustworthy free/cheap VPN deal or top open-source networking/privacy tool; 0-6 = noise).\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"vpn|privacy|network|security",'
+        '"t":"4-9 word title","s":"1-sentence summary","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
+        '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
+    ),
+    "hw": (
+        "You are Agent 4 (Hardware, IoT & Embedded Scout) for Vijay.\n"
+        "Find worthwhile hardware/IoT/embedded engineering gems: ESP32, Raspberry Pi, STM32, FPGA, RISC-V, robotics, "
+        "GPU/dev-kit deals or giveaways, PCB/electronics freebies, and open-source firmware/edge AI hardware.\n"
+        "Score 0-10 (8-10 = high-signal hardware/IoT project, dev-kit deal, or open-source robotics/embedded release; 0-6 = fluff).\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"hardware|iot|robotics|embedded|gpu",'
+        '"t":"4-9 word title","s":"1-sentence technical takeaway","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
+        '"kg":[["PROVIDES|HOSTED_ON|MENTIONS","short entity"]]}]}'
+    ),
+    "learn": (
+        "You are Agent 5 (SWE, Systems & Learning Foundations Scout) for Vijay.\n"
+        "Find worthwhile free engineering courses, MIT/Stanford/CMU lectures, systems/distributed/compiler/OS/AI deep-dives, "
+        "free technical books, research fellowships/internships, and open-source SWE tools.\n"
+        "Score 0-10 (8-10 = top free course/book, fellowship, or deep engineering resource; 0-6 = fluff).\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"course|systems|fellowship|book|swe",'
+        '"t":"4-9 word title","s":"1-sentence takeaway","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
+        '"kg":[["PROVIDES|HOSTED_ON|MENTIONS","short entity"]]}]}'
+    ),
+}
 
-SCOUT_INTEL_SYSTEM = (
-    "You are Agent 2 (Tech/AI/ML/Hardware/IoT/SWE Intel Scout) for Vijay.\n"
-    "Strictly filter out fluff, hype threads, memes, and low-signal reposts.\n"
-    "Score each tweet 0-10 on technical depth and practical usefulness (8-10 = major AI/ML release, open-source repo, "
-    "hardware/embedded/IoT/FPGA/GPU engineering insight, systems SWE deep-dive, high-value free learning foundation/paper; 0-6 = fluff).\n"
-    'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"ai_ml|swe|hardware|iot|learning|opensource",'
-    '"t":"4-9 word title","s":"1-sentence technical takeaway","steps":["optional action/repo/read"],"d":"deadline or null","p":"high|medium|low",'
-    '"kg":[["PROVIDES|HOSTED_ON|MENTIONS","short entity"]]}]}'
-)
 
-
-def score_scout_batch(tweets: list[dict[str, Any]], agent_role: str = "deals") -> dict[str, dict[str, Any]]:
+def score_scout_batch(tweets: list[dict[str, Any]], agent_role: str = "ai") -> dict[str, dict[str, Any]]:
     """Score & filter X discovery candidates in 1 batched Groq call; returns tweet_id -> scored dict."""
     if not tweets:
         return {}
 
-    sys_prompt = SCOUT_DEALS_SYSTEM if agent_role == "deals" else SCOUT_INTEL_SYSTEM
+    sys_prompt = SCOUT_PROMPTS.get(agent_role, SCOUT_PROMPTS["ai"])
     chunk_size = max(1, min(settings.BATCH_SIZE, 10))
     results: dict[str, dict[str, Any]] = {}
 
