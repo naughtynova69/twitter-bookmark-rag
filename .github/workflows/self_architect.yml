@@ -1,0 +1,40 @@
+name: Weekly Autonomous Self-Architecture & Tuning
+
+on:
+  schedule:
+    # Every Sunday at 10:00 AM IST (04:30 UTC)
+    - cron: '30 4 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: jarvis-self-architect
+  cancel-in-progress: false
+
+jobs:
+  evolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements*.txt'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Autonomous Self-Architecture Audit & Auto-Tuning
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: openai/gpt-oss-120b
+          LLM_FAST_MODEL: openai/gpt-oss-20b
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python self_architect.py

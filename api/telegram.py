@@ -25,6 +25,7 @@ import graph_analyzer
 import orchestrator
 import profile_engine
 import search_engine
+import self_architect
 from config import settings
 
 TG_API = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}"
@@ -713,6 +714,12 @@ def handle_update(update: dict[str, Any]) -> None:
         else:
             db.set_project_pitch(pitch)
             _send(chat_id, f"✅ Updated PocketRadix pitch! Future outreach drafts will use:\n<code>{_esc(pitch)}</code>")
+    elif text.startswith("/evolve"):
+        tuning = self_architect.get_tuning()
+        if tuning.get("last_report"):
+            _send(chat_id, tuning["last_report"], parse_mode="HTML", reply_markup=_main_menu_kb())
+        else:
+            _send(chat_id, "🧬 Self-Architect is scheduled every Sunday 10:00 AM IST. No report yet!", reply_markup=_main_menu_kb())
     elif text.startswith("/watch"):
         handle = text[len("/watch") :].strip()
         if not handle:

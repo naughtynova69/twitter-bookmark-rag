@@ -15,6 +15,7 @@ import browser_inspector
 import db
 import evolution_engine
 import public_harvester
+import self_architect
 import sync_bookmarks
 from config import settings
 
@@ -150,7 +151,9 @@ async def run_one_agent(
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:
     cfg = AGENTS[key]
     agent_id = cfg["id"]
-    strategy = evolution_engine.pick_strategy(key, source_type="x")
+    tuning = self_architect.get_tuning()
+    strategy = evolution_engine.pick_strategy(key, source_type="x", epsilon=float(tuning["explore_epsilon"]))
+    min_score = int(tuning["min_score"])
     x_query = strategy["query"] if strategy else ""
     strategy_id = strategy["id"] if strategy else None
 
