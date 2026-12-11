@@ -98,10 +98,10 @@ def _persistent_keyboard() -> dict[str, Any]:
     """Always-visible bottom button dock right beside the Telegram Menu button."""
     return {
         "keyboard": [
-            [{"text": "🔎 Search"}, {"text": "🎯 For You"}, {"text": "🤖 Agents"}],
-            [{"text": "🤖 AI"}, {"text": "☁️ VPS"}, {"text": "🛡 VPN"}],
-            [{"text": "🔧 HW & IoT"}, {"text": "📚 Learn"}, {"text": "🏆 Grants"}],
-            [{"text": "✉️ Outreach"}, {"text": "🎁 Freebies"}, {"text": "📋 Digest"}],
+            [{"text": "🔎 Search"}, {"text": "🔖 Bookmarks"}, {"text": "🎯 For You"}],
+            [{"text": "🤖 Agents"}, {"text": "🤖 AI"}, {"text": "☁️ VPS"}],
+            [{"text": "🛡 VPN"}, {"text": "🔧 HW & IoT"}, {"text": "📚 Learn"}],
+            [{"text": "🏆 Grants"}, {"text": "✉️ Outreach"}, {"text": "📋 Digest"}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -201,7 +201,10 @@ def _send_paginated_list(chat_id: int | str, kind: str, offset: int = 0) -> None
     remaining = max(0, TOP_LIMIT - offset)
     fetch_n = min(PAGE_SIZE, remaining)
 
-    if kind == "foryou":
+    if kind == "bookmarks":
+        items = db.list_my_bookmarks(limit=fetch_n, offset=offset)
+        header = "🔖 <b>My X Bookmarks Only</b>"
+    elif kind == "foryou":
         items = db.list_for_you(limit=fetch_n, offset=offset)
         header = "🎯 <b>Top 10 Picks For You</b>"
     elif kind == "todo":
@@ -439,38 +442,73 @@ def _trigger_github_sync() -> tuple[bool, str]:
 def _send_search_hub(chat_id: int | str) -> None:
     mode = db.get_search_mode()
     labels = {
-        "ai": "🧠 AI Prompt (Exa-Style Neural + KG)",
+        "ai": "🧠 AI Prompt (All Sources + KG)",
+        "bm": "🔖 My Bookmarks Only (Exclusive)",
         "db": "🗄 Database Search (Instant SQL + Filters)",
         "web": "🌐 Google-Style Web + Index Search",
     }
     msg = (
-        f"🔎 <b>3-Mode Search Engine</b>\n"
+        f"🔎 <b>4-Mode Search Engine</b>\n"
         f"<b>Active Mode:</b> <i>{labels[mode]}</i>\n\n"
         f"Tap a mode below so any message you type uses it, or use direct commands anytime:\n\n"
-        f"• <b>🧠 AI Prompt:</b> <code>/ask what free GPU or Claude credits do I have?</code>\n"
-        f"• <b>🗄 Database:</b> <code>/db gemini live:active min:8</code>\n"
-        f"   <i>Filters:</i> <code>cat:vps</code> <code>status:todo</code> <code>live:active</code> <code>by:@user</code> <code>min:8</code>\n"
+        f"• <b>🔖 My Bookmarks Only:</b> <code>/bm deepseek credits</code>\n"
+        f"• <b>🧠 AI Prompt (All):</b> <code>/ask what free GPU credits do I have?</code>\n"
+        f"• <b>🗄 Database SQL:</b> <code>/db gemini live:active min:8</code>\n"
         f"• <b>🌐 Web Index:</b> <code>/web free GPU credits for students 2026</code>"
     )
     kb = {
         "inline_keyboard": [
             [
-                {"text": ("✅ " if mode == "ai" else "") + "🧠 AI Prompt", "callback_data": "smode:ai"},
-                {"text": ("✅ " if mode == "db" else "") + "🗄 Database", "callback_data": "smode:db"},
+                {"text": ("✅ " if mode == "bm" else "") + "🔖 My Bookmarks", "callback_data": "smode:bm"},
+                {"text": ("✅ " if mode == "ai" else "") + "🧠 AI (All)", "callback_data": "smode:ai"},
+            ],
+            [
+                {"text": ("✅ " if mode == "db" else "") + "🗄 Database SQL", "callback_data": "smode:db"},
                 {"text": ("✅ " if mode == "web" else "") + "🌐 Web Index", "callback_data": "smode:web"},
-            ]
+            ],
         ]
     }
     _send(chat_id, msg, reply_markup=kb)
 
 
-def _run_ai_search(chat_id: int | str, query: str) -> None:
-    answer, _ = search_engine.ai_prompt_search(query)
+def _send_my_bookmarks_hub(chat_id: int | str, offset: int = 0) -> None:
+    """Dedicated My Bookmarks section: browse own bookmarks + 1-tap exclusive search mode."""
+    items = db.list_my_bookmarks(limit=PAGE_SIZE, offset=offset)
+    s = db.get_stats()
+    if not items:
+        _send(chat_id, "🔖 <b>My X Bookmarks</b>\n\nNo bookmarks synced yet.", reply_markup=_main_menu_kb())
+        return
     _send(
         chat_id,
-        _format_llm_html(answer),
+        f"🔖 <b>My X Bookmarks</b> <i>({s['bookmarks_total']} synced · showing #{offset + 1}–#{offset + len(items)})</i>\n"
+        f"<i>Search ONLY your bookmarks:</i> <code>/bm &lt;query&gt;</code>",
+        reply_markup={
+            "inline_keyboard": [
+                [{"text": "🔎 Lock Search to My Bookmarks Only", "callback_data": "smode:bm"}]
+            ]
+        },
+    )
+    for item in items:
+        card_text, card_kb = _format_item_card(item)
+        _send(chat_id, card_text, reply_markup=card_kb)
+
+    nav_row = []
+    if offset >= PAGE_SIZE:
+        nav_row.append({"text": "⬅️ Prev", "callback_data": f"nav:bookmarks:{offset - PAGE_SIZE}"})
+    if len(items) == PAGE_SIZE:
+        nav_row.append({"text": "Next ➡️", "callback_data": f"nav:bookmarks:{offset + PAGE_SIZE}"})
+    nav_row.append({"text": "🔎 Search Bookmarks", "callback_data": "smode:bm"})
+    _send(chat_id, "<i>My Bookmarks Navigation</i>", reply_markup={"inline_keyboard": [nav_row]})
+
+
+def _run_ai_search(chat_id: int | str, query: str, only_bookmarks: bool = False) -> None:
+    answer, _ = search_engine.ai_prompt_search(query, only_bookmarks=only_bookmarks)
+    prefix = "🔖 <b>My Bookmarks Search</b>\n\n" if only_bookmarks else ""
+    _send(
+        chat_id,
+        prefix + _format_llm_html(answer),
         parse_mode="HTML",
-        reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}, {"text": "🎯 Top 10 For You", "callback_data": "nav:foryou:0"}]]},
+        reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}, {"text": "🔖 My Bookmarks", "callback_data": "nav:bookmarks:0"}]]},
     )
 
 
@@ -528,7 +566,12 @@ def handle_update(update: dict[str, Any]) -> None:
         parts = data.split(":", 2)
         if len(parts) == 2 and parts[0] == "smode":
             new_mode = db.set_search_mode(parts[1])
-            labels = {"ai": "🧠 AI Prompt", "db": "🗄 Database SQL", "web": "🌐 Google-Style Web"}
+            labels = {
+                "ai": "🧠 AI Prompt (All Sources)",
+                "bm": "🔖 My Bookmarks Only (Exclusive)",
+                "db": "🗄 Database SQL",
+                "web": "🌐 Google-Style Web",
+            }
             _send(
                 chat_id,
                 f"✅ Default search mode switched to <b>{labels[new_mode]}</b>.\nJust type any query now!",
@@ -540,9 +583,11 @@ def handle_update(update: dict[str, Any]) -> None:
             _, view, off_str = parts
             offset = int(off_str) if off_str.isdigit() else 0
             if view == "menu":
-                _send(chat_id, "⚡ <b>Vijay's 6-Agent Cloud Command Center</b>", reply_markup=_main_menu_kb())
+                _send(chat_id, "⚡ <b>Jarvis — 6-Agent Cloud Command Center</b>", reply_markup=_main_menu_kb())
             elif view == "search":
                 _send_search_hub(chat_id)
+            elif view == "bookmarks":
+                _send_my_bookmarks_hub(chat_id, offset)
             elif view == "agents":
                 _send_agents_dashboard(chat_id)
             elif view == "outreach":
@@ -711,6 +756,14 @@ def handle_update(update: dict[str, Any]) -> None:
     elif text.startswith("/sync") or text == "🔄 Sync":
         _, status_msg = _trigger_github_sync()
         _send(chat_id, f"🔄 {_esc(status_msg)}", reply_markup=_main_menu_kb())
+    elif text.startswith("/bookmarks") or text == "🔖 Bookmarks":
+        _send_my_bookmarks_hub(chat_id, 0)
+    elif text.startswith("/bm"):
+        q = text[len("/bm") :].strip()
+        if not q:
+            _send(chat_id, "Usage: <code>/bm deepseek credits</code> — searches ONLY your own X bookmarks!")
+        else:
+            _run_ai_search(chat_id, q, only_bookmarks=True)
     elif text.startswith("/search") or text == "🔎 Search":
         q = text[len("/search") :].strip() if text.startswith("/search") else ""
         if not q:
@@ -721,18 +774,20 @@ def handle_update(update: dict[str, Any]) -> None:
                 _run_db_search(chat_id, q)
             elif mode == "web":
                 _run_web_search(chat_id, q)
+            elif mode == "bm":
+                _run_ai_search(chat_id, q, only_bookmarks=True)
             else:
-                _run_ai_search(chat_id, q)
+                _run_ai_search(chat_id, q, only_bookmarks=False)
     elif text.startswith("/ask"):
         q = text[len("/ask") :].strip()
         if not q:
             _send(chat_id, "Usage: <code>/ask what free GPU or Claude credits do I have?</code>")
         else:
-            _run_ai_search(chat_id, q)
+            _run_ai_search(chat_id, q, only_bookmarks=False)
     elif text.startswith("/db"):
         q = text[len("/db") :].strip()
         if not q:
-            _send(chat_id, "Usage: <code>/db gemini live:active min:8</code>\nFilters: <code>cat:</code> <code>status:</code> <code>live:</code> <code>source:</code> <code>by:@user</code> <code>min:</code>")
+            _send(chat_id, "Usage: <code>/db gemini live:active min:8</code>\nFilters: <code>cat:vps</code> <code>status:todo</code> <code>live:active</code> <code>source:bookmark</code> <code>by:@user</code> <code>min:8</code>")
         else:
             _run_db_search(chat_id, q)
     elif text.startswith("/web"):
@@ -747,8 +802,10 @@ def handle_update(update: dict[str, Any]) -> None:
             _run_db_search(chat_id, text)
         elif mode == "web":
             _run_web_search(chat_id, text)
+        elif mode == "bm":
+            _run_ai_search(chat_id, text, only_bookmarks=True)
         else:
-            _run_ai_search(chat_id, text)
+            _run_ai_search(chat_id, text, only_bookmarks=False)
 
 
 class handler(BaseHTTPRequestHandler):

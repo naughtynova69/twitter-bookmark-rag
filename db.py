@@ -308,11 +308,11 @@ def get_search_mode() -> str:
     with get_conn() as conn:
         row = conn.execute("SELECT search_mode FROM user_profile WHERE id = 1").fetchone()
         mode = (row or {}).get("search_mode") or "ai"
-        return mode if mode in ("ai", "db", "web") else "ai"
+        return mode if mode in ("ai", "db", "web", "bm") else "ai"
 
 
 def set_search_mode(mode: str) -> str:
-    clean = mode if mode in ("ai", "db", "web") else "ai"
+    clean = mode if mode in ("ai", "db", "web", "bm") else "ai"
     with get_conn() as conn:
         conn.execute(
             """
@@ -324,6 +324,21 @@ def set_search_mode(mode: str) -> str:
         )
         conn.commit()
     return clean
+
+
+def list_my_bookmarks(limit: int = 3, offset: int = 0) -> list[dict[str, Any]]:
+    """Return exclusively Vijay's own synced X bookmarks (source = 'bookmark')."""
+    sql = """
+    SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
+           deadline, priority, status, live_status, page_summary, top_comments,
+           personal_score, worthwhile_score, source, category, tweet_url, urls, bookmarked_at
+    FROM bookmarks
+    WHERE source = 'bookmark' AND status <> 'ignored'
+    ORDER BY bookmarked_at DESC, personal_score DESC
+    LIMIT %s OFFSET %s;
+    """
+    with get_conn() as conn:
+        return conn.execute(sql, (limit, offset)).fetchall()
 
 
 def structured_db_search(
@@ -491,6 +506,7 @@ def search_bookmarks(
     query_embedding: list[float] | None = None,
     limit: int = 8,
     only_freebies: bool = False,
+    only_bookmarks: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Single-query 4-Signal Reciprocal Rank Fusion (RRF) Hybrid + Knowledge Graph Search:
@@ -501,7 +517,13 @@ def search_bookmarks(
     Each returned bookmark also includes its attached `kg_facts` array.
     """
     vec_str = format_vector(query_embedding)
-    freebie_clause = "AND is_freebie = TRUE" if only_freebies else ""
+    extra_parts = []
+    if only_freebies:
+        extra_parts.append("AND is_freebie = TRUE")
+    if only_bookmarks:
+        extra_parts.append("AND source = 'bookmark'")
+    freebie_clause = " ".join(extra_parts)
+    b_clause = freebie_clause.replace("is_freebie", "b.is_freebie").replace("source", "b.source")
 
     vec_cte = (
         f"""
@@ -557,7 +579,7 @@ def search_bookmarks(
         JOIN kg_edges e ON e.entity_id = n.id
         JOIN bookmarks b ON b.tweet_id = e.tweet_id
         WHERE (n.norm_name ILIKE %(like)s OR word_similarity(%(q)s, n.norm_name) > 0.30)
-          {freebie_clause.replace('is_freebie', 'b.is_freebie')}
+          {b_clause}
         GROUP BY e.tweet_id
         LIMIT 30
     ),{vec_cte}

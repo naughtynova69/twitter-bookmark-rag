@@ -71,7 +71,7 @@ def traditional_db_search(raw_query: str, limit: int = 10, offset: int = 0) -> t
 # ---------------------------------------------------------------------------
 # MODE 2: AI Prompt / Exa-Style Neural RAG Search (Neon RRF + KG + Graphify)
 # ---------------------------------------------------------------------------
-def ai_prompt_search(question: str) -> tuple[str, list[dict[str, Any]]]:
+def ai_prompt_search(question: str, only_bookmarks: bool = False) -> tuple[str, list[dict[str, Any]]]:
     expanded = ai_engine.expand_search_query(question)
     q_vec = ai_engine.embed_text(question)
 
@@ -79,7 +79,7 @@ def ai_prompt_search(question: str) -> tuple[str, list[dict[str, Any]]]:
     for q_str in (question, expanded["keywords"]):
         if not q_str:
             continue
-        for row in db.search_bookmarks(q_str, q_vec, limit=6):
+        for row in db.search_bookmarks(q_str, q_vec, limit=6, only_bookmarks=only_bookmarks):
             tid = row["tweet_id"]
             if tid not in seen or float(row.get("score") or 0) > float(seen[tid].get("score") or 0):
                 seen[tid] = row
@@ -91,7 +91,8 @@ def ai_prompt_search(question: str) -> tuple[str, list[dict[str, Any]]]:
     )[:5]
     g_sum = graph_analyzer.get_cached_summary()
     p_sum = db.get_user_profile_summary()
-    answer = ai_engine.rag_answer(question, matches, graph_summary=g_sum, profile_summary=p_sum)
+    scope_note = " (Searching ONLY Vijay's own X bookmarks)" if only_bookmarks else ""
+    answer = ai_engine.rag_answer(question + scope_note, matches, graph_summary=g_sum, profile_summary=p_sum)
     return answer, matches
 
 
