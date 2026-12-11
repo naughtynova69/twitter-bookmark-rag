@@ -11,6 +11,7 @@ import ai_engine
 from config import settings
 
 JARVIS_VOICE = "en-GB-RyanNeural"  # Calm, articulate British male Jarvis voice ($0 via edge-tts)
+DEFAULT_VOICE_RATE = "+50%"        # 1.5x brisk speed (adjustable anytime via /speed)
 
 
 def _clean_for_speech(text: str, max_chars: int = 750) -> str:
@@ -46,10 +47,10 @@ def transcribe_telegram_voice(file_id: str) -> str:
     return str(transcript or "").strip()
 
 
-async def _tts_bytes(spoken_text: str) -> bytes:
+async def _tts_bytes(spoken_text: str, rate: str = DEFAULT_VOICE_RATE) -> bytes:
     import edge_tts
 
-    comm = edge_tts.Communicate(spoken_text, voice=JARVIS_VOICE, rate="+4%")
+    comm = edge_tts.Communicate(spoken_text, voice=JARVIS_VOICE, rate=rate)
     chunks: list[bytes] = []
     async for msg in comm.stream():
         if msg["type"] == "audio":
@@ -57,20 +58,20 @@ async def _tts_bytes(spoken_text: str) -> bytes:
     return b"".join(chunks)
 
 
-def synthesize_jarvis_audio(html_text: str) -> bytes | None:
+def synthesize_jarvis_audio(html_text: str, rate: str = DEFAULT_VOICE_RATE) -> bytes | None:
     """Generate crisp British-butler Jarvis MP3 audio in memory ($0, no ffmpeg needed)."""
     spoken = _clean_for_speech(html_text)
     if not spoken:
         return None
     try:
-        return asyncio.run(_tts_bytes(spoken))
+        return asyncio.run(_tts_bytes(spoken, rate=rate))
     except Exception:
         return None
 
 
-def send_jarvis_audio(chat_id: int | str, html_text: str) -> bool:
+def send_jarvis_audio(chat_id: int | str, html_text: str, rate: str = DEFAULT_VOICE_RATE) -> bool:
     """Synthesize and send Jarvis's spoken briefing directly to Telegram."""
-    mp3 = synthesize_jarvis_audio(html_text)
+    mp3 = synthesize_jarvis_audio(html_text, rate=rate)
     if not mp3:
         return False
     tok = settings.TELEGRAM_BOT_TOKEN

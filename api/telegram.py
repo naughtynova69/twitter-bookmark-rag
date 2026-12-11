@@ -673,7 +673,7 @@ def handle_update(update: dict[str, Any]) -> None:
 
     chat_id = msg["chat"]["id"]
 
-    # Handle incoming Telegram voice notes (2-way Jarvis Voice!)
+    # Handle incoming Telegram voice notes (Zero-Friction Voice Command Dispatcher!)
     voice_obj = msg.get("voice") or msg.get("audio")
     if voice_obj and not msg.get("text"):
         if not _is_authorized(chat_id):
@@ -681,11 +681,51 @@ def handle_update(update: dict[str, Any]) -> None:
         try:
             heard = voice_engine.transcribe_telegram_voice(voice_obj["file_id"])
             if not heard:
-                _send(chat_id, "My apologies, Sir — I couldn't make out that voice note.")
+                _send(chat_id, "My apologies, Sir — I couldn't catch that.")
                 return
-            _send(chat_id, f"🎤 <i>Heard:</i> {_esc(heard)}")
-            low = heard.lower()
-            if any(k in low for k in ("search the web", "on the web", "online", "internet")):
+            low = heard.lower().strip()
+
+            # Direct voice-to-action execution (no extra confirmation prompt needed)
+            if any(k in low for k in ("sync now", "run sync", "sync bookmarks", "refresh bookmarks")):
+                _, status_msg = _trigger_github_sync()
+                _send(chat_id, f"🔄 {_esc(status_msg)}", reply_markup=_main_menu_kb())
+                voice_engine.send_jarvis_audio(chat_id, f"Right away, Sir. {status_msg}")
+            elif any(k in low for k in ("digest", "remind me", "reminders", "what should i claim")):
+                pending = db.list_pending_freebies(limit=TOP_LIMIT)
+                digest = ai_engine.build_reminder_digest(
+                    pending,
+                    graph_summary=graph_analyzer.get_cached_summary(),
+                    profile_summary=db.get_user_profile_summary(),
+                )
+                _send(chat_id, _format_llm_html(digest), parse_mode="HTML", reply_markup=_main_menu_kb())
+                voice_engine.send_jarvis_audio(chat_id, digest)
+            elif any(k in low for k in ("mission control", "agent status", "show agents", "check agents")):
+                _send_agents_dashboard(chat_id)
+            elif any(k in low for k in ("outreach", "pocketradix", "pocket radix", "leads")):
+                _send_outreach_queue(chat_id, 0)
+            elif any(k in low for k in ("hackathon", "grants", "research grant")):
+                _send_paginated_list(chat_id, "agent_grants", 0)
+            elif any(k in low for k in ("vps", "cloud deal", "hosting deal")):
+                _send_paginated_list(chat_id, "agent_cloud", 0)
+            elif "vpn" in low:
+                _send_paginated_list(chat_id, "agent_vpn", 0)
+            elif any(k in low for k in ("hardware", "iot", "esp32", "robotics")):
+                _send_paginated_list(chat_id, "agent_hw", 0)
+            elif any(k in low for k in ("courses", "learning", "fellowship")):
+                _send_paginated_list(chat_id, "agent_learn", 0)
+            elif any(k in low for k in ("graphify", "insights", "god nodes")):
+                _send_insights(chat_id)
+            elif any(k in low for k in ("stats", "how many bookmarks")):
+                _send_stats(chat_id)
+            elif any(k in low for k in ("self improvement", "evolve", "architecture report")):
+                tuning = self_architect.get_tuning()
+                if tuning.get("last_report"):
+                    _send(chat_id, tuning["last_report"], parse_mode="HTML", reply_markup=_main_menu_kb())
+            elif any(k in low for k in ("show my bookmarks", "open bookmarks")):
+                _send_my_bookmarks_hub(chat_id, 0)
+            elif any(k in low for k in ("for you", "top picks", "top freebies")):
+                _send_paginated_list(chat_id, "foryou", 0)
+            elif any(k in low for k in ("search the web", "on the web", "online", "internet")):
                 _run_web_search(chat_id, heard, speak=True)
             elif "bookmark" in low:
                 _run_ai_search(chat_id, heard, only_bookmarks=True, speak=True)
