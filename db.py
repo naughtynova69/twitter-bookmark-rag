@@ -1,0 +1,393 @@
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from typing import Any, Iterator
+
+import psycopg
+from psycopg.rows import dict_row
+
+from config import settings
+
+# Mapping from KG relation -> entity_type for clean normalized nodes
+RELATION_TO_TYPE = {
+    "PROVIDES": "resource",
+    "REQUIRES": "requirement",
+    "HOSTED_ON": "platform",
+    "MENTIONS": "concept",
+}
+
+
+@contextmanager
+def get_conn() -> Iterator[psycopg.Connection]:
+    if not settings.DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is not set in .env")
+    with psycopg.connect(settings.DATABASE_URL, row_factory=dict_row) as conn:
+        yield conn
+
+
+def format_vector(vec: list[float] | None) -> str | None:
+    if not vec:
+        return None
+    return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+
+
+def get_existing_tweet_ids(tweet_ids: list[str]) -> set[str]:
+    if not tweet_ids:
+        return set()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT tweet_id FROM bookmarks WHERE tweet_id = ANY(%s)",
+            (tweet_ids,),
+        ).fetchall()
+        return {r["tweet_id"] for r in rows}
+
+
+def _upsert_kg_triples(conn: psycopg.Connection, tweet_id: str, triples: list[tuple[str, str]]) -> None:
+    if not triples:
+        return
+    for rel_raw, name_raw in triples:
+        rel = str(rel_raw or "MENTIONS").strip().upper()[:32]
+        name = str(name_raw or "").strip()[:120]
+        if not name or len(name) < 2:
+            continue
+        etype = RELATION_TO_TYPE.get(rel, "concept")
+        row = conn.execute(
+            """
+            INSERT INTO kg_entities (name, entity_type)
+            VALUES (%s, %s)
+            ON CONFLICT (norm_name, entity_type)
+            DO UPDATE SET name = EXCLUDED.name
+            RETURNING id
+            """,
+            (name, etype),
+        ).fetchone()
+        if row:
+            conn.execute(
+                """
+                INSERT INTO kg_edges (tweet_id, entity_id, relation)
+                VALUES (%s, %s, %s)
+                ON CONFLICT DO NOTHING
+                """,
+                (tweet_id, row["id"], rel),
+            )
+
+
+def upsert_bookmark(item: dict[str, Any]) -> None:
+    sql = """
+    INSERT INTO bookmarks (
+        tweet_id, author_handle, author_name, text, tweet_url, urls, created_at,
+        is_freebie, category, offer_title, offer_summary, action_steps, deadline,
+        priority, status, notified, live_status, page_summary, verified_at, embedding
+    ) VALUES (
+        %(tweet_id)s, %(author_handle)s, %(author_name)s, %(text)s, %(tweet_url)s,
+        %(urls)s::jsonb, %(created_at)s,
+        %(is_freebie)s, %(category)s, %(offer_title)s, %(offer_summary)s,
+        %(action_steps)s::jsonb, %(deadline)s,
+        %(priority)s, %(status)s, %(notified)s, %(live_status)s, %(page_summary)s,
+        %(verified_at)s, %(embedding)s::vector
+    )
+    ON CONFLICT (tweet_id) DO UPDATE SET
+        text = EXCLUDED.text,
+        urls = EXCLUDED.urls,
+        is_freebie = EXCLUDED.is_freebie,
+        category = EXCLUDED.category,
+        offer_title = EXCLUDED.offer_title,
+        offer_summary = EXCLUDED.offer_summary,
+        action_steps = EXCLUDED.action_steps,
+        deadline = COALESCE(EXCLUDED.deadline, bookmarks.deadline),
+        priority = EXCLUDED.priority,
+        live_status = CASE WHEN EXCLUDED.live_status <> 'unverified' THEN EXCLUDED.live_status ELSE bookmarks.live_status END,
+        page_summary = COALESCE(EXCLUDED.page_summary, bookmarks.page_summary),
+        verified_at = COALESCE(EXCLUDED.verified_at, bookmarks.verified_at),
+        embedding = COALESCE(EXCLUDED.embedding, bookmarks.embedding);
+    """
+    payload = {
+        "tweet_id": item["tweet_id"],
+        "author_handle": item.get("author_handle", "unknown"),
+        "author_name": item.get("author_name"),
+        "text": item.get("text", ""),
+        "tweet_url": item.get("tweet_url", ""),
+        "urls": json.dumps(item.get("urls") or []),
+        "created_at": item.get("created_at"),
+        "is_freebie": bool(item.get("is_freebie", False)),
+        "category": item.get("category") or "general",
+        "offer_title": item.get("offer_title"),
+        "offer_summary": item.get("offer_summary"),
+        "action_steps": json.dumps(item.get("action_steps") or []),
+        "deadline": item.get("deadline"),
+        "priority": item.get("priority") or "low",
+        "status": item.get("status") or ("todo" if item.get("is_freebie") else "none"),
+        "notified": bool(item.get("notified", False)),
+        "live_status": item.get("live_status") or "unverified",
+        "page_summary": item.get("page_summary"),
+        "verified_at": item.get("verified_at"),
+        "embedding": format_vector(item.get("embedding")),
+    }
+    kg_triples = item.get("kg_triples") or []
+    with get_conn() as conn:
+        conn.execute(sql, payload)
+        _upsert_kg_triples(conn, item["tweet_id"], kg_triples)
+        conn.commit()
+
+
+def update_page_verification(
+    tweet_id: str,
+    *,
+    live_status: str,
+    page_summary: str | None = None,
+    deadline: str | None = None,
+    extra_steps: list[str] | None = None,
+    kg_triples: list[tuple[str, str]] | None = None,
+) -> dict[str, Any] | None:
+    """Update bookmark with live offer-page verification results."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT action_steps, status FROM bookmarks WHERE tweet_id = %s",
+            (tweet_id,),
+        ).fetchone()
+        if not cur:
+            return None
+
+        merged_steps = list(cur.get("action_steps") or [])
+        for s in extra_steps or []:
+            if s and s not in merged_steps:
+                merged_steps.append(s)
+
+        new_status = "expired" if live_status == "expired" else cur["status"]
+        row = conn.execute(
+            """
+            UPDATE bookmarks
+            SET live_status = %s,
+                page_summary = COALESCE(%s, page_summary),
+                deadline = COALESCE(%s, deadline),
+                action_steps = %s::jsonb,
+                status = %s,
+                verified_at = NOW()
+            WHERE tweet_id = %s
+            RETURNING tweet_id, offer_title, live_status, status, deadline, tweet_url
+            """,
+            (live_status, page_summary, deadline, json.dumps(merged_steps[:8]), new_status, tweet_id),
+        ).fetchone()
+        if kg_triples:
+            _upsert_kg_triples(conn, tweet_id, kg_triples)
+        conn.commit()
+        return row
+
+
+def get_bookmark(tweet_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM bookmarks WHERE tweet_id = %s",
+            (tweet_id,),
+        ).fetchone()
+
+
+def mark_notified(tweet_ids: list[str]) -> None:
+    if not tweet_ids:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE bookmarks SET notified = TRUE WHERE tweet_id = ANY(%s)",
+            (tweet_ids,),
+        )
+        conn.commit()
+
+
+def set_task_status(tweet_id: str, status: str) -> dict[str, Any] | None:
+    if status not in ("todo", "done", "ignored", "expired", "none"):
+        raise ValueError(f"Invalid status: {status}")
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            UPDATE bookmarks
+            SET status = %s
+            WHERE tweet_id = %s
+            RETURNING tweet_id, offer_title, status, tweet_url
+            """,
+            (status, tweet_id),
+        ).fetchone()
+        conn.commit()
+        return row
+
+
+def list_pending_freebies(limit: int = 20) -> list[dict[str, Any]]:
+    sql = """
+    SELECT tweet_id, author_handle, offer_title, offer_summary, action_steps,
+           deadline, priority, status, live_status, page_summary, tweet_url, urls, bookmarked_at
+    FROM bookmarks
+    WHERE is_freebie = TRUE AND status = 'todo' AND live_status <> 'expired'
+    ORDER BY
+        CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+        CASE live_status WHEN 'active' THEN 1 WHEN 'gated' THEN 2 WHEN 'waitlist' THEN 3 ELSE 4 END,
+        bookmarked_at DESC
+    LIMIT %s;
+    """
+    with get_conn() as conn:
+        return conn.execute(sql, (limit,)).fetchall()
+
+
+def search_bookmarks(
+    query: str,
+    query_embedding: list[float] | None = None,
+    limit: int = 8,
+    only_freebies: bool = False,
+) -> list[dict[str, Any]]:
+    """
+    Single-query 4-Signal Reciprocal Rank Fusion (RRF) Hybrid + Knowledge Graph Search:
+      1) BM25-style Full-Text Search (ts_rank_cd)
+      2) Trigram Fuzzy Search (word_similarity on title + text)
+      3) 1-Hop Knowledge Graph Entity Traversal (kg_entities -> kg_edges -> bookmarks)
+      4) Dense Semantic Vector Search (pgvector cosine, when embedding is supplied)
+    Each returned bookmark also includes its attached `kg_facts` array.
+    """
+    vec_str = format_vector(query_embedding)
+    freebie_clause = "AND is_freebie = TRUE" if only_freebies else ""
+
+    vec_cte = (
+        f"""
+    vec AS (
+        SELECT tweet_id,
+               ROW_NUMBER() OVER (ORDER BY embedding <=> %(vec)s::vector ASC) AS r
+        FROM bookmarks
+        WHERE embedding IS NOT NULL {freebie_clause}
+        LIMIT 30
+    ),"""
+        if vec_str
+        else ""
+    )
+    vec_union = (
+        """
+            UNION ALL
+            SELECT tweet_id, 1.4 / (60 + r) AS score FROM vec"""
+        if vec_str
+        else ""
+    )
+
+    sql = f"""
+    WITH fts AS (
+        SELECT tweet_id,
+               ROW_NUMBER() OVER (ORDER BY ts_rank_cd(search_tsv, websearch_to_tsquery('english', %(q)s)) DESC) AS r
+        FROM bookmarks
+        WHERE search_tsv @@ websearch_to_tsquery('english', %(q)s) {freebie_clause}
+        LIMIT 30
+    ),
+    trgm AS (
+        SELECT tweet_id,
+               ROW_NUMBER() OVER (
+                   ORDER BY GREATEST(
+                       word_similarity(%(q)s, coalesce(offer_title, '')),
+                       word_similarity(%(q)s, text)
+                   ) DESC
+               ) AS r
+        FROM bookmarks
+        WHERE (
+            word_similarity(%(q)s, coalesce(offer_title, '')) > 0.25
+            OR word_similarity(%(q)s, text) > 0.25
+            OR text ILIKE %(like)s
+            OR offer_title ILIKE %(like)s
+        ) {freebie_clause}
+        LIMIT 30
+    ),
+    kg AS (
+        SELECT e.tweet_id,
+               ROW_NUMBER() OVER (ORDER BY MAX(word_similarity(%(q)s, n.norm_name)) DESC, COUNT(*) DESC) AS r
+        FROM kg_entities n
+        JOIN kg_edges e ON e.entity_id = n.id
+        JOIN bookmarks b ON b.tweet_id = e.tweet_id
+        WHERE (n.norm_name ILIKE %(like)s OR word_similarity(%(q)s, n.norm_name) > 0.30)
+          {freebie_clause.replace('is_freebie', 'b.is_freebie')}
+        GROUP BY e.tweet_id
+        LIMIT 30
+    ),{vec_cte}
+    fused AS (
+        SELECT tweet_id, SUM(score) AS rrf_score
+        FROM (
+            SELECT tweet_id, 1.2 / (60 + r) AS score FROM fts
+            UNION ALL
+            SELECT tweet_id, 0.9 / (60 + r) AS score FROM trgm
+            UNION ALL
+            SELECT tweet_id, 1.3 / (60 + r) AS score FROM kg{vec_union}
+        ) signals
+        GROUP BY tweet_id
+    )
+    SELECT b.tweet_id, b.author_handle, b.text, b.tweet_url, b.urls,
+           b.is_freebie, b.category, b.offer_title, b.offer_summary,
+           b.action_steps, b.deadline, b.priority, b.status,
+           b.live_status, b.page_summary, b.bookmarked_at,
+           f.rrf_score AS score,
+           COALESCE(
+               (SELECT json_agg(e.relation || ':' || n.name)
+                FROM kg_edges e
+                JOIN kg_entities n ON n.id = e.entity_id
+                WHERE e.tweet_id = b.tweet_id),
+               '[]'::json
+           ) AS kg_facts
+    FROM fused f
+    JOIN bookmarks b ON b.tweet_id = f.tweet_id
+    ORDER BY f.rrf_score DESC, b.bookmarked_at DESC
+    LIMIT %(limit)s;
+    """
+    params = {"q": query, "like": f"%{query}%", "vec": vec_str, "limit": limit}
+    with get_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+        if rows:
+            return rows
+        # Fallback: return most recent bookmarks so RAG never returns empty context
+        return conn.execute(
+            f"""
+            SELECT b.tweet_id, b.author_handle, b.text, b.tweet_url, b.urls,
+                   b.is_freebie, b.category, b.offer_title, b.offer_summary,
+                   b.action_steps, b.deadline, b.priority, b.status,
+                   b.live_status, b.page_summary, b.bookmarked_at,
+                   0.0 AS score,
+                   COALESCE(
+                       (SELECT json_agg(e.relation || ':' || n.name)
+                        FROM kg_edges e
+                        JOIN kg_entities n ON n.id = e.entity_id
+                        WHERE e.tweet_id = b.tweet_id),
+                       '[]'::json
+                   ) AS kg_facts
+            FROM bookmarks b
+            WHERE TRUE {freebie_clause}
+            ORDER BY b.bookmarked_at DESC
+            LIMIT %s;
+            """,
+            (limit,),
+        ).fetchall()
+
+
+def query_knowledge_graph(topic: str, limit: int = 12) -> list[dict[str, Any]]:
+    """Direct 1-hop Knowledge Graph lookup for /graph <topic>."""
+    sql = """
+    SELECT n.name AS entity, n.entity_type, e.relation,
+           b.tweet_id, b.offer_title, b.priority, b.status, b.live_status, b.deadline, b.tweet_url
+    FROM kg_entities n
+    JOIN kg_edges e ON e.entity_id = n.id
+    JOIN bookmarks b ON b.tweet_id = e.tweet_id
+    WHERE n.norm_name ILIKE %s OR word_similarity(%s, n.norm_name) > 0.30
+    ORDER BY word_similarity(%s, n.norm_name) DESC, b.bookmarked_at DESC
+    LIMIT %s;
+    """
+    like = f"%{topic}%"
+    with get_conn() as conn:
+        return conn.execute(sql, (like, topic, topic, limit)).fetchall()
+
+
+def get_stats() -> dict[str, int]:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE is_freebie) AS freebies,
+                COUNT(*) FILTER (WHERE is_freebie AND status = 'todo' AND live_status <> 'expired') AS pending,
+                COUNT(*) FILTER (WHERE is_freebie AND status = 'done') AS completed,
+                COUNT(*) FILTER (WHERE live_status = 'active') AS verified_active,
+                COUNT(*) FILTER (WHERE live_status = 'expired' OR status = 'expired') AS expired,
+                (SELECT COUNT(*) FROM kg_entities) AS kg_entities,
+                (SELECT COUNT(*) FROM kg_edges) AS kg_edges
+            FROM bookmarks;
+            """
+        ).fetchone()
+        return {k: int(v or 0) for k, v in (row or {}).items()}

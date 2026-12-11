@@ -1,0 +1,60 @@
+name: Twitter Bookmark Sync & Daily Digest
+
+on:
+  schedule:
+    # Sync every 15 minutes (~480 min/mo, well within GitHub's 2,000-min free private repo tier).
+    # Change to '*/10 * * * *' if you want 10-minute syncs (~720 min/mo).
+    - cron: '*/15 * * * *'
+    # Daily 9:00 AM IST (03:30 UTC) Telegram reminder digest
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Run mode: sync, backfill, or digest'
+        required: false
+        default: 'sync'
+        type: choice
+        options:
+          - sync
+          - backfill
+          - digest
+
+concurrency:
+  group: twitter-bookmark-sync
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements*.txt'
+
+      - name: Install dependencies
+        run: pip install -r requirements-sync.txt
+
+      - name: Run sync or daily digest
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: openai/gpt-oss-120b
+          LLM_FAST_MODEL: openai/gpt-oss-20b
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
+          VERIFY_OFFER_PAGES: 'true'
+        run: |
+          if [ "${{ github.event.schedule }}" = "30 3 * * *" ] || [ "${{ inputs.mode }}" = "digest" ]; then
+            python sync_bookmarks.py --digest
+          elif [ "${{ inputs.mode }}" = "backfill" ]; then
+            python sync_bookmarks.py --backfill 5 --no-notify
+          else
+            python sync_bookmarks.py --backfill 1
+          fi

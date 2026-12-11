@@ -1,0 +1,8 @@
+.env
+cookies.json
+browser_profile/
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.log

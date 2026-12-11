@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+from openai import OpenAI, RateLimitError
+
+from config import settings
+
+logger = logging.getLogger("ai-engine")
+
+_client: OpenAI | None = None
+_embedder: Any = None
+
+# Active 2026 Groq models (automatic 429 / quota resilience)
+FAST_FALLBACKS = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b")
+SMART_FALLBACKS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+
+
+def get_llm_client() -> OpenAI:
+    global _client
+    if _client is None:
+        if not settings.LLM_API_KEY:
+            raise RuntimeError(
+                "LLM_API_KEY is not set in .env (get a free Groq key at https://console.groq.com/keys)"
+            )
+        _client = OpenAI(
+            base_url=settings.LLM_BASE_URL,
+            api_key=settings.LLM_API_KEY,
+            timeout=45.0,
+            max_retries=1,
+        )
+    return _client
+
+
+def embed_text(text: str) -> list[float] | None:
+    """Optional local 384-dim ONNX embedding via fastembed ($0 API cost)."""
+    if not settings.USE_EMBEDDINGS:
+        return None
+    global _embedder
+    try:
+        if _embedder is None:
+            from fastembed import TextEmbedding
+
+            _embedder = TextEmbedding("BAAI/bge-small-en-v1.5")
+        vec = next(_embedder.embed([text]))
+        return [float(x) for x in vec]
+    except Exception:
+        return None
+
+
+def _clean_url(url: str) -> str:
+    """Strip noisy tracking query params to save tokens."""
+    try:
+        parts = urlsplit(url)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    except Exception:
+        return url
+
+
+def _compact_text(text: str, limit: int = 420) -> str:
+    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    return cleaned[:limit] + ("…" if len(cleaned) > limit else "")
+
+
+def _chat(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    tier: str = "smart",
+    temperature: float = 0.2,
+    json_mode: bool = False,
+    max_tokens: int = 900,
+) -> str:
+    """
+    Token-efficient Groq chat helper:
+    - Static system_prompt prefix maximizes Groq automatic prompt caching (50% discount).
+    - `reasoning_effort="low"` on gpt-oss cuts reasoning token burn while keeping accuracy.
+    - Automatic fallback chain + backoff on HTTP 429 rate limits.
+    """
+    client = get_llm_client()
+    primary = settings.LLM_FAST_MODEL if tier == "fast" else settings.LLM_MODEL
+    pool = FAST_FALLBACKS if tier == "fast" else SMART_FALLBACKS
+    models = [primary] + [m for m in pool if m != primary]
+
+    last_err: Exception | None = None
+    for idx, model in enumerate(models):
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "temperature": max(temperature, 1e-4),
+            "max_completion_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if "gpt-oss" in model:
+            kwargs["reasoning_effort"] = "low"
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        try:
+            resp = client.chat.completions.create(**kwargs)
+            return (resp.choices[0].message.content or "").strip()
+        except RateLimitError as exc:
+            last_err = exc
+            if idx < len(models) - 1:
+                time.sleep(0.5 * (idx + 1))
+                continue
+            raise
+        except Exception as exc:
+            last_err = exc
+            if idx < len(models) - 1:
+                continue
+            raise
+    raise RuntimeError(f"All Groq models failed: {last_err}")
+
+
+def _extract_json(raw: str) -> dict[str, Any]:
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned)
+
+
+def _parse_kg_triples(raw_kg: Any) -> list[tuple[str, str]]:
+    triples: list[tuple[str, str]] = []
+    if not isinstance(raw_kg, list):
+        return triples
+    for item in raw_kg[:6]:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            rel = str(item[0]).strip().upper()
+            val = str(item[1]).strip()
+            if rel in ("PROVIDES", "REQUIRES", "HOSTED_ON", "MENTIONS") and val:
+                triples.append((rel, val))
+    return triples
+
+
+# Static cached system prompt: extracts BOTH freebie task AND Knowledge Graph triples in ONE pass
+BATCH_ANALYZE_SYSTEM = (
+    "Classify X/Twitter bookmarks for Vijay to spot FREEBIES (free credits, pro plans, courses, giveaways, "
+    "promo codes, free tools, waitlists, airdrops requiring action) AND extract Knowledge Graph edges.\n"
+    'Return ONLY JSON: {"items":[{"id":"<tweet_id>","f":bool,"c":"freebie|course|tool|credits|giveaway|article|general",'
+    '"t":"4-9 word title","s":"1-sentence summary","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
+    '"kg":[["PROVIDES|REQUIRES|HOSTED_ON|MENTIONS","short entity"]]}]}\n'
+    "Rules:\n"
+    "- f=true ONLY if something free can be claimed/unlocked. p=high if deadline, limited spots, or high-value credits/pro plan.\n"
+    "- If not a freebie: f=false, steps=[], d=null, p=low, kg=1-2 MENTIONS/HOSTED_ON entities.\n"
+    "- For freebies: include 2-5 concise kg edges (e.g. ['PROVIDES','$100 GPU Credits'], ['REQUIRES','GitHub Student'], ['HOSTED_ON','Vercel'])."
+)
+
+
+def _normalize_item(raw_item: dict[str, Any], fallback_text: str) -> dict[str, Any]:
+    is_freebie = bool(raw_item.get("f", raw_item.get("is_freebie", False)))
+    steps = raw_item.get("steps", raw_item.get("action_steps")) or []
+    if isinstance(steps, str):
+        steps = [steps]
+    priority = str(raw_item.get("p", raw_item.get("priority")) or "low").lower()
+    if priority not in ("high", "medium", "low"):
+        priority = "low"
+    deadline = raw_item.get("d", raw_item.get("deadline"))
+    if deadline in ("", "null", "None", None):
+        deadline = None
+    return {
+        "is_freebie": is_freebie,
+        "category": str(raw_item.get("c", raw_item.get("category")) or "general").lower(),
+        "offer_title": str(raw_item.get("t", raw_item.get("offer_title")) or _compact_text(fallback_text, 60)).strip(),
+        "offer_summary": str(raw_item.get("s", raw_item.get("offer_summary")) or _compact_text(fallback_text, 160)).strip(),
+        "action_steps": [str(x).strip() for x in steps if str(x).strip()],
+        "deadline": str(deadline).strip() if deadline else None,
+        "priority": priority,
+        "status": "todo" if is_freebie else "none",
+        "kg_triples": _parse_kg_triples(raw_item.get("kg")),
+    }
+
+
+def _fallback_item(text: str) -> dict[str, Any]:
+    return {
+        "is_freebie": False,
+        "category": "general",
+        "offer_title": _compact_text(text, 60),
+        "offer_summary": _compact_text(text, 160),
+        "action_steps": [],
+        "deadline": None,
+        "priority": "low",
+        "status": "none",
+        "kg_triples": [],
+    }
+
+
+def analyze_bookmarks_batch(tweets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Single-pass batch extraction of freebie metadata + Knowledge Graph triples (10x fewer calls)."""
+    if not tweets:
+        return {}
+
+    chunk_size = max(1, min(settings.BATCH_SIZE, 10))
+    results: dict[str, dict[str, Any]] = {}
+
+    for i in range(0, len(tweets), chunk_size):
+        chunk = tweets[i : i + chunk_size]
+        compact_payload = [
+            {
+                "id": t["tweet_id"],
+                "by": t.get("author_handle", "unknown"),
+                "txt": _compact_text(t.get("text", ""), 420),
+                "urls": [_clean_url(u) for u in (t.get("urls") or [])[:3]],
+            }
+            for t in chunk
+        ]
+        user_msg = json.dumps(compact_payload, ensure_ascii=False, separators=(",", ":"))
+        max_out = min(2800, 260 * len(chunk) + 400)
+
+        try:
+            raw = _chat(
+                BATCH_ANALYZE_SYSTEM,
+                user_msg,
+                tier="fast",
+                temperature=0.1,
+                json_mode=True,
+                max_tokens=max_out,
+            )
+            parsed = _extract_json(raw)
+            items = parsed.get("items") or []
+            by_id = {str(it.get("id")): it for it in items if isinstance(it, dict) and it.get("id")}
+            for t in chunk:
+                tid = t["tweet_id"]
+                results[tid] = (
+                    _normalize_item(by_id[tid], t.get("text", ""))
+                    if tid in by_id
+                    else _fallback_item(t.get("text", ""))
+                )
+        except Exception as exc:
+            logger.warning("Batch analysis failed, using fallback: %s", exc)
+            for t in chunk:
+                results[t["tweet_id"]] = _fallback_item(t.get("text", ""))
+
+    return results
+
+
+def analyze_bookmark(author_handle: str, text: str, urls: list[str]) -> dict[str, Any]:
+    res = analyze_bookmarks_batch(
+        [{"tweet_id": "single", "author_handle": author_handle, "text": text, "urls": urls}]
+    )
+    return res["single"]
+
+
+VERIFY_PAGE_SYSTEM = (
+    "You inspect a live landing page linked from a freebie tweet.\n"
+    'Return ONLY JSON: {"live_status":"active|expired|waitlist|gated","page_summary":"1-sentence factual status",'
+    '"deadline":"exact deadline if shown else null","extra_steps":["extra claim step if any"],'
+    '"kg":[["REQUIRES|PROVIDES|HOSTED_ON","short entity"]]}'
+)
+
+
+def verify_offer_page(offer_title: str, url: str, page_text: str) -> dict[str, Any]:
+    """Verify if a linked freebie offer is actually live, expired, waitlist, or login-gated."""
+    user_msg = (
+        f"Offer: {offer_title}\n"
+        f"URL: {_clean_url(url)}\n"
+        f"Page text:\n{_compact_text(page_text, 2200)}"
+    )
+    try:
+        raw = _chat(
+            VERIFY_PAGE_SYSTEM,
+            user_msg,
+            tier="fast",
+            temperature=0.1,
+            json_mode=True,
+            max_tokens=700,
+        )
+        data = _extract_json(raw)
+        live = str(data.get("live_status") or "active").lower()
+        if live not in ("active", "expired", "waitlist", "gated"):
+            live = "active"
+        deadline = data.get("deadline")
+        if deadline in ("", "null", "None", None):
+            deadline = None
+        steps = [str(s).strip() for s in (data.get("extra_steps") or []) if str(s).strip()]
+        return {
+            "live_status": live,
+            "page_summary": str(data.get("page_summary") or "").strip()[:240] or None,
+            "deadline": str(deadline).strip() if deadline else None,
+            "extra_steps": steps[:4],
+            "kg_triples": _parse_kg_triples(data.get("kg")),
+        }
+    except Exception as exc:
+        logger.warning("Page verification LLM parse failed: %s", exc)
+        return {
+            "live_status": "unverified",
+            "page_summary": None,
+            "deadline": None,
+            "extra_steps": [],
+            "kg_triples": [],
+        }
+
+
+RAG_SYSTEM = (
+    "You are Vijay's concise Twitter Bookmark RAG + Knowledge Graph assistant. "
+    "Answer ONLY from the retrieved bookmarks and KG facts below. Highlight verified live freebies, "
+    "exact steps to claim, requirements, deadlines, and tweet URLs. Never pad or repeat yourself."
+)
+
+
+def rag_answer(question: str, bookmarks: list[dict[str, Any]]) -> str:
+    if not bookmarks:
+        return "No bookmarks found in your database yet. Run a sync first!"
+
+    blocks = []
+    for idx, b in enumerate(bookmarks[:6], 1):
+        steps = "; ".join(b.get("action_steps") or [])
+        kg_facts = ", ".join(b.get("kg_facts") or [])
+        blocks.append(
+            f"[{idx}] @{b['author_handle']} ({b['status']}/{b['priority']}/live:{b.get('live_status','?')}) "
+            f"{b.get('offer_title') or ''}\n"
+            f"Text: {_compact_text(b['text'], 300)}\n"
+            + (f"PageCheck: {b['page_summary']}\n" if b.get("page_summary") else "")
+            + (f"Steps: {steps}\n" if steps else "")
+            + (f"Deadline: {b['deadline']}\n" if b.get("deadline") else "")
+            + (f"KG: {kg_facts}\n" if kg_facts else "")
+            + f"URL: {b['tweet_url']}"
+        )
+
+    return _chat(
+        RAG_SYSTEM,
+        f"Q: {question}\n\nBookmarks:\n" + "\n\n".join(blocks),
+        tier="smart",
+        temperature=0.25,
+        max_tokens=900,
+    )
+
+
+DIGEST_SYSTEM = (
+    "You are Vijay's ultra-concise reminder assistant. Group pending freebie bookmarks into:\n"
+    "1) DO SOON (high priority / deadline / verified active)\n"
+    "2) WORTH DOING (medium value / waitlist)\n"
+    "3) SKIPPABLE (low priority)\n"
+    "Keep each bullet to 1 line with live status, steps, and URL."
+)
+
+
+def build_reminder_digest(pending_tasks: list[dict[str, Any]]) -> str:
+    if not pending_tasks:
+        return "You have no pending freebie tasks right now. All caught up!"
+
+    lines = []
+    for i, t in enumerate(pending_tasks[:20], 1):
+        steps = "; ".join(t.get("action_steps") or []) or "Check tweet"
+        lines.append(
+            f"{i}. [{t['priority'].upper()}|live:{t.get('live_status','?')}] {t.get('offer_title') or 'Offer'} | "
+            f"Deadline: {t.get('deadline') or 'None'} | Steps: {steps} | {t['tweet_url']}"
+        )
+
+    return _chat(
+        DIGEST_SYSTEM,
+        "\n".join(lines),
+        tier="smart",
+        temperature=0.25,
+        max_tokens=1000,
+    )
