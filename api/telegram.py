@@ -882,12 +882,12 @@ def handle_update(update: dict[str, Any]) -> None:
             _send(
                 chat_id,
                 f"🧘 <b>One-Man-Army Calm + Dynamic Flash Engine (IST)</b>\n\n"
-                f"• <b>⚡ Active Flash Alerts:</b> Up to <b>5/hr</b> during active hours (auto-unlocks during 8.5+/10 deal surges!)\n"
+                f"• <b>🌙 Overnight Shift (12:00 AM – 7:00 AM IST):</b> All 6 cloud agents keep hunting &amp; fact-checking 24/7 silently → <b>Sharp 7:00 AM IST Overnight Report</b> (by domain, quality, deadline &amp; reply verification!)\n"
+                f"• <b>⚡ Active Hours (7:00 AM – 12:00 AM IST):</b> Up to <b>5 worthwhile deals/hr</b> (auto-unlocks during 8.5+/10 surges!)\n"
                 f"• <b>🏆 Ranking:</b> Priority #1 = Deal Quality (70%) → Priority #2 = Nearest Deadline (30%)\n"
                 f"• <b>🚫 Auto-Excluded:</b> Paid Claude/OpenAI subscription-only offers, engagement bait &amp; patched SKUs\n"
-                f"• <b>☀️ Calm Digest Windows:</b> <code>{', '.join(cfg['calm_windows'])}</code>\n"
-                f"• <b>🔕 Sleep Quiet Hours:</b> <code>{cfg['quiet_start_ist']:02d}:00 – {cfg['quiet_end_ist']:02d}:00 IST</code>\n\n"
-                f"Customize windows: <code>/windows 09:30 14:30 20:30</code>",
+                f"• <b>☀️ Daytime Calm Windows:</b> <code>{', '.join(cfg['calm_windows'])}</code>\n\n"
+                f"Customize windows: <code>/windows 07:00 14:00 20:00</code>",
                 reply_markup=_main_menu_kb(),
             )
     elif text.startswith("/evolve"):
@@ -1003,7 +1003,15 @@ class handler(BaseHTTPRequestHandler):
         if "cron=nudge" in (self.path or "") and settings.TELEGRAM_CHAT_ID:
             decision = calm_notifier.decide_notification()
             act = decision["action"]
-            if act == "flash_batch":
+            if act == "overnight_7am":
+                _send(
+                    settings.TELEGRAM_CHAT_ID,
+                    decision["report_html"],
+                    parse_mode="HTML",
+                    reply_markup=_main_menu_kb(),
+                )
+                body = json.dumps({"ok": True, "action": act, "kept": decision["kept"]}).encode("utf-8")
+            elif act == "flash_batch":
                 items = decision["items"]
                 hot = ", ".join(f"{k}:{v}" for k, v in (decision.get("hot_sources") or {}).items())
                 src_line = f" <i>(Hot sources: {_esc(hot)})</i>" if hot else ""

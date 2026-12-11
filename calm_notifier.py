@@ -21,16 +21,16 @@ def get_calm_settings() -> dict[str, Any]:
         ).fetchone()
     if row:
         return {
-            "calm_windows": list(row.get("calm_windows") or ["09:30", "14:30", "20:30"]),
-            "quiet_start_ist": int(row.get("quiet_start_ist") if row.get("quiet_start_ist") is not None else 23),
-            "quiet_end_ist": int(row.get("quiet_end_ist") if row.get("quiet_end_ist") is not None else 8),
+            "calm_windows": list(row.get("calm_windows") or ["07:00", "14:00", "20:00"]),
+            "quiet_start_ist": int(row.get("quiet_start_ist") if row.get("quiet_start_ist") is not None else 0),
+            "quiet_end_ist": int(row.get("quiet_end_ist") if row.get("quiet_end_ist") is not None else 7),
             "last_flash_at": row.get("last_flash_at"),
             "last_window_key": row.get("last_window_key") or "",
         }
     return {
-        "calm_windows": ["09:30", "14:30", "20:30"],
-        "quiet_start_ist": 23,
-        "quiet_end_ist": 8,
+        "calm_windows": ["07:00", "14:00", "20:00"],
+        "quiet_start_ist": 0,
+        "quiet_end_ist": 7,
         "last_flash_at": None,
         "last_window_key": "",
     }
@@ -143,17 +143,114 @@ def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
     return ranked[:limit]
 
 
+DOMAIN_LABELS = {
+    "agent_ai": "🤖 AI & ML",
+    "agent_cloud": "☁️ VPS, Cloud & Infra",
+    "agent_vpn": "🛡 VPN & Privacy",
+    "agent_hw": "🔧 Hardware & IoT",
+    "agent_learn": "📚 SWE & Learning",
+    "agent_grants": "🏆 Hackathons & Grants",
+    "radar_account": "📡 S/A-Tier Account Radar",
+    "bookmark": "🔖 Your X Bookmarks",
+}
+
+
+def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
+    """
+    Compile everything gathered by the 6 cloud agents + bookmark sync during the
+    12:00 AM – 7:00 AM IST overnight shift, grouped by domain with:
+      - Quality score (Priority #1)
+      - Deadline (Priority #2)
+      - Fact-check truth verdict (reply check + live page check)
+      - Count of bait/patched/expired traps blocked overnight
+    """
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
+                   deadline, priority, status, live_status, page_summary, top_comments,
+                   reply_verdict, verdict_reason, urgency_score,
+                   personal_score, worthwhile_score, source, category, tweet_url, urls, created_at, bookmarked_at
+            FROM bookmarks
+            WHERE bookmarked_at >= NOW() - make_interval(hours => %s)
+            ORDER BY bookmarked_at DESC
+            """,
+            (hours,),
+        ).fetchall()
+
+    blocked_bait = 0
+    blocked_dead = 0
+    by_domain: dict[str, list[dict[str, Any]]] = {}
+
+    for r in rows:
+        item = dict(r)
+        rv = (item.get("reply_verdict") or "unconfirmed").lower()
+        if rv == "bait" or reply_verifier.is_excluded_paid_subscription(f"{item.get('offer_title','')} {item.get('text','')}"):
+            blocked_bait += 1
+            continue
+        if rv == "patched" or item.get("live_status") == "expired":
+            blocked_dead += 1
+            continue
+
+        score = reply_verifier.compute_deal_priority_score(item)
+        if score < 6.0:
+            continue
+        item["_deal_rank"] = score
+        dom = DOMAIN_LABELS.get(item.get("source") or "", "🌐 Open Web & Scouts")
+        by_domain.setdefault(dom, []).append(item)
+
+    lines = [
+        "🌅 <b>Good Morning, Sir — 7:00 AM Overnight Intelligence Report (12 AM – 7 AM IST)</b>",
+        f"<i>Scanned overnight: {len(rows)} items · Blocked: {blocked_bait} bait/paid-sub, {blocked_dead} patched/expired</i>\n",
+    ]
+
+    kept_ids: list[str] = []
+    if not by_domain:
+        lines.append("All quiet overnight, Sir — your 6 cloud agents kept scanning and blocked low-signal noise, with no new high-priority deals since midnight.")
+    else:
+        for dom, items in by_domain.items():
+            items.sort(key=lambda x: x["_deal_rank"], reverse=True)
+            lines.append(f"<b>{dom} ({len(items)})</b>")
+            for it in items[:4]:
+                kept_ids.append(it["tweet_id"])
+                rv = (it.get("reply_verdict") or "unconfirmed").lower()
+                live = (it.get("live_status") or "unverified").lower()
+                if rv == "working":
+                    truth = "✅ Confirmed Working (replies)"
+                elif live == "active":
+                    truth = "🟢 Live Page Verified"
+                else:
+                    truth = "⚪ Unconfirmed (check tweet)"
+                if it.get("verdict_reason"):
+                    truth += f" — {it['verdict_reason'][:90]}"
+                dl = it.get("deadline") or "No deadline"
+                lines.append(
+                    f"• <b>{it.get('offer_title') or 'Deal'}</b> "
+                    f"(<i>Quality {it['_deal_rank']:.1f}/10 · Deadline: {dl}</i>)\n"
+                    f"  Fact-check: {truth}\n"
+                    f"  🔗 {it['tweet_url']}"
+                )
+            lines.append("")
+
+    return {
+        "text": "\n".join(lines).strip(),
+        "kept_ids": kept_ids,
+        "total_scanned": len(rows),
+        "blocked_bait": blocked_bait,
+        "blocked_dead": blocked_dead,
+    }
+
+
 def decide_notification(now_utc: datetime | None = None) -> dict[str, Any]:
     """
     Vijay's Dynamic One-Man-Army SWE Notification Engine:
-      1) Quiet Sleep Hours (23:00–08:00 IST) -> silent (queues for 9:30 AM Calm Window).
-      2) Active Working Hours:
-         - Up to 5 worthwhile free deals/frameworks per hour (default budget).
-         - Dynamic Surge Mode: If multiple >= 8.5/10 deals arrive from the 6 cloud agents,
-           dynamically lifts the cap so zero top-tier deals are delayed!
+      1) Quiet Sleep Hours (00:00–07:00 IST) -> silent on Telegram while all 6 cloud agents keep harvesting 24/7.
+      2) Sharp 7:00 AM IST -> Comprehensive Overnight Report (12 AM – 7 AM) grouped by domain with Quality, Deadline & Fact-Check.
+      3) Active Working Hours (07:00–23:59 IST):
+         - Up to 5 worthwhile deals/frameworks per hour (default budget).
+         - Dynamic Surge Mode: >= 8.5/10 deals bypass the hourly cap immediately!
          - Strictly ranked by Priority #1 (Quality) -> Priority #2 (Nearest Deadline).
-         - Automatically excludes offers requiring paid Claude/OpenAI subscriptions.
-      3) Calm Window (9:30 AM / 2:30 PM / 8:30 PM IST) -> clean Jarvis rollup digest once per window.
+      4) Daytime Calm Windows (14:00 & 20:00 IST) -> clean Jarvis rollup digest if no flash batch fired.
     """
     now_u = now_utc or datetime.now(timezone.utc)
     now_ist = now_u.astimezone(IST)
@@ -161,6 +258,25 @@ def decide_notification(now_utc: datetime | None = None) -> dict[str, Any]:
 
     if _is_quiet_now(now_ist, cfg["quiet_start_ist"], cfg["quiet_end_ist"]):
         return {"action": "quiet_hours", "ist": now_ist.strftime("%H:%M")}
+
+    # Sharp 7:00 AM IST Overnight Intelligence Report (fires once between 07:00 and 07:25 IST)
+    overnight_key = f"{now_ist.strftime('%Y-%m-%d')}_07:00_overnight"
+    if now_ist.hour == 7 and now_ist.minute <= 25 and cfg.get("last_window_key") != overnight_key:
+        rep = build_overnight_7am_report(hours=8)
+        with db.get_conn() as conn:
+            conn.execute("UPDATE user_profile SET last_window_key = %s WHERE id = 1", (overnight_key,))
+            if rep["kept_ids"]:
+                conn.execute(
+                    "UPDATE bookmarks SET notified = TRUE, last_reminded_at = NOW() WHERE tweet_id = ANY(%s)",
+                    (rep["kept_ids"],),
+                )
+            conn.commit()
+        return {
+            "action": "overnight_7am",
+            "report_html": rep["text"],
+            "kept": len(rep["kept_ids"]),
+            "ist": now_ist.strftime("%H:%M"),
+        }
 
     velocity = _get_agent_deal_velocity()
     sent_hr = velocity["sent_last_hour"]
