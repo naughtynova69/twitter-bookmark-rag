@@ -139,7 +139,12 @@ async def send_telegram_text(text: str) -> bool:
         return resp.status_code == 200
 
 
-async def sync_once(max_pages: int = 1, page_size: int = 20, notify: bool = True) -> dict[str, int]:
+async def sync_once(
+    max_pages: int = 1,
+    page_size: int = 20,
+    notify: bool = True,
+    stop_on_existing: bool = True,
+) -> dict[str, int]:
     from twikit import Client
 
     cookie_file = _normalize_cookies_source()
@@ -152,12 +157,19 @@ async def sync_once(max_pages: int = 1, page_size: int = 20, notify: bool = True
 
     page = await client.get_bookmarks(count=page_size)
     page_num = 0
+    seen_page_ids: set[str] = set()
 
     while page and page_num < max_pages:
         page_num += 1
         tweets = [_extract_tweet_dict(t) for t in page if getattr(t, "id", None)]
         if not tweets:
             break
+
+        # Guard against X cursor looping on the last page
+        page_sig = tweets[0]["tweet_id"]
+        if page_sig in seen_page_ids:
+            break
+        seen_page_ids.add(page_sig)
 
         fetched += len(tweets)
         existing = db.get_existing_tweet_ids([t["tweet_id"] for t in tweets])
@@ -171,7 +183,7 @@ async def sync_once(max_pages: int = 1, page_size: int = 20, notify: bool = True
                 embed_input = f"{analysis['offer_title']}\n{analysis['offer_summary']}\n{t['text']}"
                 embedding = ai_engine.embed_text(embed_input)
 
-                record = {**t, **analysis, "embedding": embedding, "notified": False}
+                record = {**t, **analysis, "source": "bookmark", "worthwhile_score": 8, "embedding": embedding, "notified": False}
                 db.upsert_bookmark(record)
                 inserted += 1
                 records.append(record)
@@ -193,22 +205,24 @@ async def sync_once(max_pages: int = 1, page_size: int = 20, notify: bool = True
                 await asyncio.gather(*(_verify_one(r) for r in freebie_records))
 
             for record in freebie_records:
-                # Skip nagging Vijay if the offer page is already expired
                 if record.get("live_status") != "expired":
                     freebies_found += 1
                     if notify and await send_telegram_alert(record):
                         db.mark_notified([record["tweet_id"]])
 
-        # Stop early on incremental sync once we reach already-synced bookmarks
-        if max_pages == 1 or len(new_tweets) < len(tweets):
+        # On incremental sync, stop early once we hit already-synced bookmarks
+        if stop_on_existing and (max_pages == 1 or len(new_tweets) < len(tweets)):
             break
 
+        # Polite pacing during deep backfill so X doesn't rate-limit the cursor
+        if page_num < max_pages:
+            await asyncio.sleep(1.2)
         try:
             page = await page.next()
         except Exception:
             break
 
-    return {"fetched": fetched, "inserted": inserted, "freebies": freebies_found}
+    return {"fetched": fetched, "inserted": inserted, "freebies": freebies_found, "pages": page_num}
 
 
 async def send_digest() -> str:
@@ -221,6 +235,7 @@ async def send_digest() -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync X/Twitter bookmarks into Neon RAG DB")
     parser.add_argument("--backfill", type=int, default=1, help="Number of bookmark pages to fetch (default: 1)")
+    parser.add_argument("--full-backfill", action="store_true", help="Walk ALL historical bookmark pages from day 1")
     parser.add_argument("--no-notify", action="store_true", help="Skip sending Telegram alerts during sync")
     parser.add_argument("--digest", action="store_true", help="Send a reminder digest of pending freebies")
     args = parser.parse_args()
@@ -231,9 +246,16 @@ def main() -> None:
         return
 
     try:
-        result = asyncio.run(sync_once(max_pages=max(1, args.backfill), notify=not args.no_notify))
+        if args.full_backfill:
+            result = asyncio.run(
+                sync_once(max_pages=200, notify=False, stop_on_existing=False)
+            )
+        else:
+            result = asyncio.run(
+                sync_once(max_pages=max(1, args.backfill), notify=not args.no_notify, stop_on_existing=True)
+            )
         print(
-            f"[sync] fetched={result['fetched']} new={result['inserted']} freebies={result['freebies']}"
+            f"[sync] pages={result['pages']} fetched={result['fetched']} new={result['inserted']} freebies={result['freebies']}"
         )
     except Exception as exc:
         print(f"[sync] ERROR: {exc}", file=sys.stderr)

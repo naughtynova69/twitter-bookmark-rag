@@ -10,13 +10,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Run mode: sync, backfill, or digest'
+        description: 'Run mode: sync, backfill, full_backfill, or digest'
         required: false
         default: 'sync'
         type: choice
         options:
           - sync
           - backfill
+          - full_backfill
           - digest
 
 concurrency:
@@ -26,7 +27,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -53,6 +54,8 @@ jobs:
         run: |
           if [ "${{ github.event.schedule }}" = "30 3 * * *" ] || [ "${{ inputs.mode }}" = "digest" ]; then
             python sync_bookmarks.py --digest
+          elif [ "${{ inputs.mode }}" = "full_backfill" ]; then
+            python sync_bookmarks.py --full-backfill
           elif [ "${{ inputs.mode }}" = "backfill" ]; then
             python sync_bookmarks.py --backfill 5 --no-notify
           else

@@ -298,6 +298,82 @@ def verify_offer_page(offer_title: str, url: str, page_text: str) -> dict[str, A
         }
 
 
+SCOUT_DEALS_SYSTEM = (
+    "You are Agent 1 (Deals & Freebies Hunter) for Vijay (interested in SWE, AI/ML, Hardware, IoT, Dev Tools).\n"
+    "Strictly filter out spam, crypto scams, referral junk, vague engagement bait, or paid ads.\n"
+    "Score each tweet 0-10 on how genuinely worthwhile it is (8-10 = real free API credits, free pro plan, "
+    "hardware/GPU/IoT giveaway, top free course/book, dev perk; 0-6 = noise/spam/low value).\n"
+    'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"credits|freebie|tool|course|hardware|giveaway",'
+    '"t":"4-9 word title","s":"1-sentence summary","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
+    '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
+)
+
+SCOUT_INTEL_SYSTEM = (
+    "You are Agent 2 (Tech/AI/ML/Hardware/IoT/SWE Intel Scout) for Vijay.\n"
+    "Strictly filter out fluff, hype threads, memes, and low-signal reposts.\n"
+    "Score each tweet 0-10 on technical depth and practical usefulness (8-10 = major AI/ML release, open-source repo, "
+    "hardware/embedded/IoT/FPGA/GPU engineering insight, systems SWE deep-dive, high-value free learning foundation/paper; 0-6 = fluff).\n"
+    'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"ai_ml|swe|hardware|iot|learning|opensource",'
+    '"t":"4-9 word title","s":"1-sentence technical takeaway","steps":["optional action/repo/read"],"d":"deadline or null","p":"high|medium|low",'
+    '"kg":[["PROVIDES|HOSTED_ON|MENTIONS","short entity"]]}]}'
+)
+
+
+def score_scout_batch(tweets: list[dict[str, Any]], agent_role: str = "deals") -> dict[str, dict[str, Any]]:
+    """Score & filter X discovery candidates in 1 batched Groq call; returns tweet_id -> scored dict."""
+    if not tweets:
+        return {}
+
+    sys_prompt = SCOUT_DEALS_SYSTEM if agent_role == "deals" else SCOUT_INTEL_SYSTEM
+    chunk_size = max(1, min(settings.BATCH_SIZE, 10))
+    results: dict[str, dict[str, Any]] = {}
+
+    for i in range(0, len(tweets), chunk_size):
+        chunk = tweets[i : i + chunk_size]
+        compact_payload = [
+            {
+                "id": t["tweet_id"],
+                "by": t.get("author_handle", "unknown"),
+                "likes": t.get("likes", 0),
+                "txt": _compact_text(t.get("text", ""), 380),
+                "urls": [_clean_url(u) for u in (t.get("urls") or [])[:2]],
+            }
+            for t in chunk
+        ]
+        user_msg = json.dumps(compact_payload, ensure_ascii=False, separators=(",", ":"))
+        max_out = min(2800, 260 * len(chunk) + 400)
+        try:
+            raw = _chat(
+                sys_prompt,
+                user_msg,
+                tier="fast",
+                temperature=0.1,
+                json_mode=True,
+                max_tokens=max_out,
+            )
+            parsed = _extract_json(raw)
+            items = parsed.get("items") or []
+            by_id = {str(it.get("id")): it for it in items if isinstance(it, dict) and it.get("id")}
+            for t in chunk:
+                tid = t["tweet_id"]
+                if tid in by_id:
+                    norm = _normalize_item(by_id[tid], t.get("text", ""))
+                    norm["worthwhile_score"] = max(0, min(10, int(by_id[tid].get("score", 0) or 0)))
+                    results[tid] = norm
+                else:
+                    fb = _fallback_item(t.get("text", ""))
+                    fb["worthwhile_score"] = 0
+                    results[tid] = fb
+        except Exception as exc:
+            logger.warning("Scout batch scoring failed: %s", exc)
+            for t in chunk:
+                fb = _fallback_item(t.get("text", ""))
+                fb["worthwhile_score"] = 0
+                results[t["tweet_id"]] = fb
+
+    return results
+
+
 RAG_SYSTEM = (
     "You are Vijay's concise Twitter Bookmark RAG + Knowledge Graph assistant. "
     "Answer ONLY from the retrieved bookmarks and KG facts below. Highlight verified live freebies, "

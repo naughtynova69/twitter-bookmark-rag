@@ -131,11 +131,13 @@ def handle_update(update: dict[str, Any]) -> None:
             f"Your Chat ID: `{chat_id}` (put this in Vercel & GitHub Secrets as `TELEGRAM_CHAT_ID`)\n\n"
             f"Commands:\n"
             f"• /todo — Pending verified freebies\n"
+            f"• /deals — Latest deals found by Cloud Agent 1\n"
+            f"• /intel — Latest AI/SWE/HW/IoT gems from Cloud Agent 2\n"
             f"• /graph <topic> — Knowledge Graph lookup\n"
             f"• /remind — AI prioritized digest\n"
             f"• /sync — Trigger instant cloud sync\n"
-            f"• /stats — DB & Knowledge Graph stats\n\n"
-            f"Or ask any question to search your bookmarks!",
+            f"• /stats — DB, Scouts & Knowledge Graph stats\n\n"
+            f"Or ask any question to search your bookmarks + scout finds!",
             parse_mode="Markdown",
         )
         return
@@ -147,14 +149,43 @@ def handle_update(update: dict[str, Any]) -> None:
         s = db.get_stats()
         _send(
             chat_id,
-            f"📊 Bookmark RAG + KG Stats\n\n"
-            f"• Total bookmarks: {s['total']}\n"
-            f"• Freebies detected: {s['freebies']}\n"
-            f"• Pending: {s['pending']}\n"
-            f"• Verified live: {s['verified_active']} | Expired: {s['expired']}\n"
+            f"📊 Bookmark RAG + Cloud Scouts Stats\n\n"
+            f"• Total items: {s['total']}\n"
+            f"  ├ Your bookmarks: {s['bookmarks_total']}\n"
+            f"  ├ Agent 1 (Deals): {s['scout_deals']}\n"
+            f"  └ Agent 2 (Tech Intel): {s['scout_intel']}\n"
+            f"• Pending freebies: {s['pending']} (Live: {s['verified_active']} | Expired: {s['expired']})\n"
             f"• Completed: {s['completed']}\n"
             f"• Knowledge Graph: {s['kg_entities']} entities, {s['kg_edges']} edges",
         )
+        return
+
+    if text.startswith("/deals"):
+        rows = db.list_by_source("agent_deals", limit=10)
+        if not rows:
+            _send(chat_id, "Agent 1 (Deals Hunter) hasn't saved any deals yet—first cloud run is on the way!")
+            return
+        lines = ["🎯 Agent 1 — Latest Worthwhile Deals & Freebies:\n"]
+        for r in rows:
+            lines.append(
+                f"• [{r['worthwhile_score']}/10 | {r['live_status']}] {r['offer_title']}\n"
+                f"  {r['offer_summary']}\n  {r['tweet_url']}"
+            )
+        _send(chat_id, "\n\n".join(lines))
+        return
+
+    if text.startswith("/intel"):
+        rows = db.list_by_source("agent_intel", limit=10)
+        if not rows:
+            _send(chat_id, "Agent 2 (Tech/AI/HW/IoT Scout) hasn't saved any intel yet—first cloud run is on the way!")
+            return
+        lines = ["🧠 Agent 2 — Latest AI / ML / SWE / Hardware / IoT Intel:\n"]
+        for r in rows:
+            lines.append(
+                f"• [{r['worthwhile_score']}/10 | {r['category']}] {r['offer_title']}\n"
+                f"  {r['offer_summary']}\n  {r['tweet_url']}"
+            )
+        _send(chat_id, "\n\n".join(lines))
         return
 
     if text.startswith("/todo"):

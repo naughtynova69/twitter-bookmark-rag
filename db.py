@@ -78,14 +78,15 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
     INSERT INTO bookmarks (
         tweet_id, author_handle, author_name, text, tweet_url, urls, created_at,
         is_freebie, category, offer_title, offer_summary, action_steps, deadline,
-        priority, status, notified, live_status, page_summary, verified_at, embedding
+        priority, status, notified, live_status, page_summary, verified_at,
+        source, worthwhile_score, embedding
     ) VALUES (
         %(tweet_id)s, %(author_handle)s, %(author_name)s, %(text)s, %(tweet_url)s,
         %(urls)s::jsonb, %(created_at)s,
         %(is_freebie)s, %(category)s, %(offer_title)s, %(offer_summary)s,
         %(action_steps)s::jsonb, %(deadline)s,
         %(priority)s, %(status)s, %(notified)s, %(live_status)s, %(page_summary)s,
-        %(verified_at)s, %(embedding)s::vector
+        %(verified_at)s, %(source)s, %(worthwhile_score)s, %(embedding)s::vector
     )
     ON CONFLICT (tweet_id) DO UPDATE SET
         text = EXCLUDED.text,
@@ -100,6 +101,7 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         live_status = CASE WHEN EXCLUDED.live_status <> 'unverified' THEN EXCLUDED.live_status ELSE bookmarks.live_status END,
         page_summary = COALESCE(EXCLUDED.page_summary, bookmarks.page_summary),
         verified_at = COALESCE(EXCLUDED.verified_at, bookmarks.verified_at),
+        worthwhile_score = GREATEST(bookmarks.worthwhile_score, EXCLUDED.worthwhile_score),
         embedding = COALESCE(EXCLUDED.embedding, bookmarks.embedding);
     """
     payload = {
@@ -122,6 +124,8 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         "live_status": item.get("live_status") or "unverified",
         "page_summary": item.get("page_summary"),
         "verified_at": item.get("verified_at"),
+        "source": item.get("source") or "bookmark",
+        "worthwhile_score": int(item.get("worthwhile_score", 7)),
         "embedding": format_vector(item.get("embedding")),
     }
     kg_triples = item.get("kg_triples") or []
@@ -374,12 +378,29 @@ def query_knowledge_graph(topic: str, limit: int = 12) -> list[dict[str, Any]]:
         return conn.execute(sql, (like, topic, topic, limit)).fetchall()
 
 
+def list_by_source(source: str, limit: int = 12) -> list[dict[str, Any]]:
+    sql = """
+    SELECT tweet_id, author_handle, offer_title, offer_summary, action_steps,
+           deadline, priority, status, live_status, page_summary, worthwhile_score,
+           category, tweet_url, bookmarked_at
+    FROM bookmarks
+    WHERE source = %s AND live_status <> 'expired' AND status <> 'ignored'
+    ORDER BY bookmarked_at DESC, worthwhile_score DESC
+    LIMIT %s;
+    """
+    with get_conn() as conn:
+        return conn.execute(sql, (source, limit)).fetchall()
+
+
 def get_stats() -> dict[str, int]:
     with get_conn() as conn:
         row = conn.execute(
             """
             SELECT
                 COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE source = 'bookmark') AS bookmarks_total,
+                COUNT(*) FILTER (WHERE source = 'agent_deals') AS scout_deals,
+                COUNT(*) FILTER (WHERE source = 'agent_intel') AS scout_intel,
                 COUNT(*) FILTER (WHERE is_freebie) AS freebies,
                 COUNT(*) FILTER (WHERE is_freebie AND status = 'todo' AND live_status <> 'expired') AS pending,
                 COUNT(*) FILTER (WHERE is_freebie AND status = 'done') AS completed,

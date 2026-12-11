@@ -1,0 +1,50 @@
+name: 24/7 Cloud Discovery Agents (Deals + Tech Intel)
+
+on:
+  schedule:
+    # Runs every 2 hours 24/7 (~150 min/mo, well within GitHub's 2,000-min free private tier)
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      agent:
+        description: 'Which cloud scout agent to run'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - deals
+          - intel
+
+concurrency:
+  group: twitter-cloud-scouts
+  cancel-in-progress: false
+
+jobs:
+  scout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements*.txt'
+
+      - name: Install dependencies
+        run: pip install -r requirements-sync.txt
+
+      - name: Run Cloud Discovery Agents
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: openai/gpt-oss-120b
+          LLM_FAST_MODEL: openai/gpt-oss-20b
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
+          VERIFY_OFFER_PAGES: 'true'
+        run: python scout_agents.py --agent "${{ inputs.agent || 'both' }}"
