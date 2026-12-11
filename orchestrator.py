@@ -260,7 +260,9 @@ def generate_fleet_directive(force: bool = False) -> dict[str, Any]:
         f"pending={stats['pending']}, kg={stats['kg_entities']}e/{stats['kg_edges']}r\n"
         f"Agents: {' | '.join(agent_lines) or 'initializing'}\n"
         f"Profile: {jarvis_fast.compress_text(profile, 280)}\n"
-        "Rule: Accept $0 / debit verification / $1 refundable hold. Exclude paid Claude/OpenAI subs."
+        "HARD RULES: Accept $0 / debit verification / $1 refundable hold / Firebase Spark (no billing). "
+        "EXCLUDE paid Claude/OpenAI subs AND Google Cloud / Vertex AI $300 billing-account trials (Vijay's GCP billing is broken). "
+        "TOP PRIORITY HUNT: Lesser-known / startup / indie Always-Free VPS, unlimited VPS, Oracle Cloud Always Free style generous compute, free KVM/NAT/container servers."
     )
     raw, provider = chief_orchestrate(
         DIRECTIVE_SYSTEM,

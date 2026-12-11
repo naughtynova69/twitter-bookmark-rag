@@ -36,12 +36,15 @@ URGENT_TERMS = (
     "ends today", "expires tonight", "24 hours only", "while it lasts", "fast before", "limited time",
 )
 
-# Offers gated behind paid Claude or OpenAI subscriptions (Vijay does NOT have these subscriptions)
+# Offers gated behind paid Claude/OpenAI subscriptions OR Google Cloud $300 billing trials
+# (Vijay does NOT have Claude/OpenAI subs, and his GCP billing account is currently blocked; Firebase Spark is still welcome!)
 PAID_SUB_EXCLUSION_PATTERNS = (
     r"\bclaude\s+(pro|max|team|enterprise)\s+(users?|subscribers?|only|required|needed|plan)\b",
     r"\brequires?\s+(a\s+)?(claude\s+(pro|max)|chatgpt\s+(plus|pro|team)|openai\s+(plus|pro))\b",
     r"\b(chatgpt\s+(plus|pro)|openai\s+(plus|pro))\s+(users?|subscribers?|only|required|needed)\b",
     r"\bfor\s+(claude\s+(pro|max)|chatgpt\s+(plus|pro))\s+subscribers?\b",
+    r"\b(google\s+cloud|gcp|vertex\s+ai)\s+(\$300|300\s*\$|300\s+free\s+credits?|free\s+trial\s+billing)\b",
+    r"\b\$300\s+(free\s+)?(google\s+cloud|gcp|vertex\s+ai)\s+(credits?|trial)\b",
 )
 PAID_SUB_REGEXES = [re.compile(p, re.IGNORECASE) for p in PAID_SUB_EXCLUSION_PATTERNS]
 

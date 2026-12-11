@@ -18,9 +18,10 @@ SEED_STRATEGIES: dict[str, list[tuple[str, str]]] = {
         ("x", '("free GPU" OR "free compute" OR "free credits") (Modal OR Groq OR Fireworks OR Together OR HuggingFace) min_faves:12'),
     ],
     "cloud": [
-        ("x", '("free VPS" OR "cheap VPS" OR "VPS deal" OR "always free") (Linux OR server OR cloud OR ARM OR Hetzner OR RackNerd) -crypto min_faves:8 lang:en'),
-        ("x", '("free credits" OR "startup credits" OR "student pack") (AWS OR GCP OR Azure OR Cloudflare OR Vercel OR Neon) min_faves:12 lang:en'),
-        ("x", '("free tier" OR "free hosting" OR "free domain" OR "self-host") (Docker OR Postgres OR Coolify OR Dokploy) min_faves:15 lang:en'),
+        ("x", '("always free" OR "free VPS" OR "unlimited VPS" OR "free server") (Oracle OR ARM OR KVM OR NAT OR Linux OR "no credit card") -crypto -"google cloud $300" min_faves:6 lang:en'),
+        ("x", '("free tier" OR "always free" OR "free container" OR "free hosting") (startup OR indie OR "lesser known" OR Koyeb OR ClawCloud OR Serv00 OR FOSSVPS OR Leapcell OR Zeabur) -crypto min_faves:5 lang:en'),
+        ("x", '("free VPS" OR "free Linux server" OR "free NAT VPS" OR "free KVM") (LowEndTalk OR LowEndBox OR github.com OR "open source" OR "for developers") -crypto min_faves:5 lang:en'),
+        ("x", '("free tier" OR "free hosting" OR "Firebase Spark" OR "self-host") (Docker OR Postgres OR Coolify OR Dokploy OR "Cloudflare Workers" OR Neon) -crypto min_faves:10 lang:en'),
     ],
     "vpn": [
         ("x", '("free VPN" OR "VPN deal" OR "cheap VPN" OR "promo code") (Proton OR Mullvad OR Windscribe OR WireGuard) -crypto -airdrop min_faves:8 lang:en'),
