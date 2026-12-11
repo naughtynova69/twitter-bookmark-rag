@@ -208,6 +208,10 @@ def analyze_bookmarks_batch(tweets: list[dict[str, Any]]) -> dict[str, dict[str,
                 "by": t.get("author_handle", "unknown"),
                 "txt": _compact_text(t.get("text", ""), 420),
                 "urls": [_clean_url(u) for u in (t.get("urls") or [])[:3]],
+                "replies": [
+                    f"@{c.get('author','?')}: {_compact_text(c.get('text',''), 140)}"
+                    for c in (t.get("top_comments") or [])[:3]
+                ],
             }
             for t in chunk
         ]
@@ -374,25 +378,62 @@ def score_scout_batch(tweets: list[dict[str, Any]], agent_role: str = "deals") -
     return results
 
 
-RAG_SYSTEM = (
-    "You are Vijay's concise Twitter Bookmark RAG + Knowledge Graph assistant. "
-    "Answer ONLY from the retrieved bookmarks and KG facts below. Highlight verified live freebies, "
-    "exact steps to claim, requirements, deadlines, and tweet URLs. Never pad or repeat yourself."
+EXPAND_QUERY_SYSTEM = (
+    "Expand a user's search query for a Twitter Bookmark + Tech Deals + Knowledge Graph RAG database (Exa-style neural expansion).\n"
+    'Return ONLY JSON: {"keywords":"3-7 high-signal search keywords separated by OR","entities":["1-3 likely KG entity names"]}'
 )
 
 
-def rag_answer(question: str, bookmarks: list[dict[str, Any]]) -> str:
+def expand_search_query(question: str) -> dict[str, Any]:
+    """$0 Exa-style neural query expansion (~200ms on gpt-oss-20b) for deep conceptual recall."""
+    try:
+        raw = _chat(
+            EXPAND_QUERY_SYSTEM,
+            f"Query: {question}",
+            tier="fast",
+            temperature=0.1,
+            json_mode=True,
+            max_tokens=220,
+        )
+        data = _extract_json(raw)
+        return {
+            "keywords": str(data.get("keywords") or question).strip(),
+            "entities": [str(e).strip() for e in (data.get("entities") or []) if str(e).strip()][:4],
+        }
+    except Exception:
+        return {"keywords": question, "entities": []}
+
+
+RAG_SYSTEM = (
+    "You are Vijay's personal Twitter Bookmark + Knowledge Graph + Cloud Scout assistant. "
+    "Answer ONLY from the retrieved items, top replies, and Graphify topology below. "
+    "Always include the core tweet takeaway, exact claim steps, any promo codes/warnings found in top comments, "
+    "deadlines, and direct tweet + offer URLs. Keep it crisp and structured."
+)
+
+
+def rag_answer(
+    question: str,
+    bookmarks: list[dict[str, Any]],
+    graph_summary: str = "",
+    profile_summary: str = "",
+) -> str:
     if not bookmarks:
-        return "No bookmarks found in your database yet. Run a sync first!"
+        return "No matching bookmarks or scout finds yet. Try /sync or a broader query!"
 
     blocks = []
     for idx, b in enumerate(bookmarks[:6], 1):
         steps = "; ".join(b.get("action_steps") or [])
         kg_facts = ", ".join(b.get("kg_facts") or [])
+        comments = b.get("top_comments") or []
+        comm_str = " | ".join(
+            f"@{c.get('author','?')}: {_compact_text(c.get('text',''), 120)}" for c in comments[:2]
+        )
         blocks.append(
-            f"[{idx}] @{b['author_handle']} ({b['status']}/{b['priority']}/live:{b.get('live_status','?')}) "
+            f"[{idx}] @{b['author_handle']} ({b.get('source','bookmark')}|{b['status']}|{b['priority']}|live:{b.get('live_status','?')}) "
             f"{b.get('offer_title') or ''}\n"
-            f"Text: {_compact_text(b['text'], 300)}\n"
+            f"Tweet: {_compact_text(b['text'], 340)}\n"
+            + (f"TopComments: {comm_str}\n" if comm_str else "")
             + (f"PageCheck: {b['page_summary']}\n" if b.get("page_summary") else "")
             + (f"Steps: {steps}\n" if steps else "")
             + (f"Deadline: {b['deadline']}\n" if b.get("deadline") else "")
@@ -400,40 +441,58 @@ def rag_answer(question: str, bookmarks: list[dict[str, Any]]) -> str:
             + f"URL: {b['tweet_url']}"
         )
 
+    header = ""
+    if graph_summary:
+        header += f"{graph_summary}\n\n"
+    if profile_summary:
+        header += f"Vijay's Profile: {profile_summary}\n\n"
+
     return _chat(
         RAG_SYSTEM,
-        f"Q: {question}\n\nBookmarks:\n" + "\n\n".join(blocks),
+        f"{header}Q: {question}\n\nRetrieved Items:\n" + "\n\n".join(blocks),
         tier="smart",
         temperature=0.25,
-        max_tokens=900,
+        max_tokens=1100,
     )
 
 
 DIGEST_SYSTEM = (
-    "You are Vijay's ultra-concise reminder assistant. Group pending freebie bookmarks into:\n"
-    "1) DO SOON (high priority / deadline / verified active)\n"
-    "2) WORTH DOING (medium value / waitlist)\n"
-    "3) SKIPPABLE (low priority)\n"
-    "Keep each bullet to 1 line with live status, steps, and URL."
+    "You are Vijay's personalized Stark-grade reminder assistant. Use his interest profile and Graphify topology "
+    "to group his top pending offers into:\n"
+    "1) 🔥 DO SOON (high personal match / deadline / verified live)\n"
+    "2) ⚡ WORTH DOING (strong match / good value)\n"
+    "3) 🧩 EXPLORE LATER (lower urgency)\n"
+    "For each item include: title, 1-line summary of what the tweet offers, concrete claim steps, and the link."
 )
 
 
-def build_reminder_digest(pending_tasks: list[dict[str, Any]]) -> str:
+def build_reminder_digest(
+    pending_tasks: list[dict[str, Any]],
+    graph_summary: str = "",
+    profile_summary: str = "",
+) -> str:
     if not pending_tasks:
         return "You have no pending freebie tasks right now. All caught up!"
 
     lines = []
-    for i, t in enumerate(pending_tasks[:20], 1):
+    for i, t in enumerate(pending_tasks[:18], 1):
         steps = "; ".join(t.get("action_steps") or []) or "Check tweet"
         lines.append(
-            f"{i}. [{t['priority'].upper()}|live:{t.get('live_status','?')}] {t.get('offer_title') or 'Offer'} | "
+            f"{i}. [match:{t.get('personal_score',5):.1f}|live:{t.get('live_status','?')}] "
+            f"{t.get('offer_title') or 'Offer'} — {_compact_text(t.get('offer_summary') or t.get('text',''), 140)} | "
             f"Deadline: {t.get('deadline') or 'None'} | Steps: {steps} | {t['tweet_url']}"
         )
 
+    ctx = ""
+    if profile_summary:
+        ctx += f"{profile_summary}\n"
+    if graph_summary:
+        ctx += f"{graph_summary}\n"
+
     return _chat(
         DIGEST_SYSTEM,
-        "\n".join(lines),
+        f"{ctx}\nPending Offers:\n" + "\n".join(lines),
         tier="smart",
         temperature=0.25,
-        max_tokens=1000,
+        max_tokens=1200,
     )

@@ -79,6 +79,55 @@ def _extract_tweet_dict(tweet: Any) -> dict[str, Any]:
     }
 
 
+async def _fetch_top_comments(client: Any, tweet_id: str, author_handle: str, limit: int = 4) -> list[dict[str, Any]]:
+    """Fetch top replies (prioritizing author self-replies + highest-liked comments) for hidden codes/links."""
+    try:
+        full_tweet = await client.get_tweet_by_id(tweet_id)
+        raw_replies = list(getattr(full_tweet, "replies", None) or [])
+        if not raw_replies:
+            return []
+        parsed: list[dict[str, Any]] = []
+        for r in raw_replies[:15]:
+            r_user = getattr(r, "user", None)
+            r_handle = getattr(r_user, "screen_name", None) or "user"
+            r_text = getattr(r, "full_text", None) or getattr(r, "text", None) or ""
+            r_likes = int(getattr(r, "favorite_count", 0) or 0)
+            if not r_text.strip():
+                continue
+            parsed.append(
+                {
+                    "author": r_handle,
+                    "is_author": r_handle.lower() == author_handle.lower(),
+                    "likes": r_likes,
+                    "text": r_text.strip()[:300],
+                }
+            )
+        parsed.sort(key=lambda c: (not c["is_author"], -c["likes"]))
+        return parsed[:limit]
+    except Exception:
+        return []
+
+
+async def enrich_missing_comments(limit: int = 20) -> int:
+    """Backfill top comments on existing bookmarks that don't have them yet."""
+    from twikit import Client
+
+    rows = db.list_bookmarks_needing_comments(limit=limit)
+    if not rows:
+        return 0
+    cookie_file = _normalize_cookies_source()
+    client = Client("en-US")
+    client.load_cookies(str(cookie_file))
+    updated = 0
+    for r in rows:
+        comments = await _fetch_top_comments(client, r["tweet_id"], r["author_handle"], limit=4)
+        if comments:
+            db.update_top_comments(r["tweet_id"], comments)
+            updated += 1
+        await asyncio.sleep(0.8)
+    return updated
+
+
 async def send_telegram_alert(bookmark: dict[str, Any]) -> bool:
     if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_CHAT_ID:
         return False
@@ -88,15 +137,25 @@ async def send_telegram_alert(bookmark: dict[str, Any]) -> bool:
     deadline = bookmark.get("deadline") or "None mentioned"
     prio = (bookmark.get("priority") or "low").upper()
     live = (bookmark.get("live_status") or "unverified").upper()
-    page_note = f"\nPage check: {bookmark['page_summary']}" if bookmark.get("page_summary") else ""
+    tweet_snippet = (bookmark.get("text") or "").strip()[:450]
+    page_note = f"\n🔍 Page check: {bookmark['page_summary']}" if bookmark.get("page_summary") else ""
+    comments = bookmark.get("top_comments") or []
+    comment_note = (
+        f"\n💬 Top reply (@{comments[0]['author']}): {comments[0]['text'][:180]}"
+        if comments
+        else ""
+    )
+    ext_links = [u for u in (bookmark.get("urls") or []) if "x.com" not in u and "twitter.com" not in u][:2]
+    links_note = ("\n🔗 Links: " + " | ".join(ext_links)) if ext_links else ""
 
     msg = (
-        f"🎁 New Freebie Bookmark [{prio} | {live}]\n\n"
+        f"🎁 New Freebie [{prio} | {live}]\n\n"
         f"{bookmark.get('offer_title') or 'Untitled Offer'}\n"
-        f"{bookmark.get('offer_summary') or ''}{page_note}\n\n"
+        f"📝 Tweet (@{bookmark.get('author_handle','?')}):\n{tweet_snippet}"
+        f"{comment_note}{page_note}{links_note}\n\n"
         f"Steps to complete:\n{steps_md}\n\n"
-        f"Deadline: {deadline}\n"
-        f"Link: {bookmark['tweet_url']}"
+        f"⏰ Deadline: {deadline}\n"
+        f"🐦 {bookmark['tweet_url']}"
     )
 
     reply_markup = {
@@ -176,6 +235,12 @@ async def sync_once(
         new_tweets = [t for t in tweets if t["tweet_id"] not in existing]
 
         if new_tweets:
+            # Fetch top replies for new bookmarks (capped at 10/page during backfill for X rate-limit safety)
+            comment_cap = 10 if stop_on_existing else 5
+            for t in new_tweets[:comment_cap]:
+                t["top_comments"] = await _fetch_top_comments(client, t["tweet_id"], t["author_handle"], limit=4)
+                await asyncio.sleep(0.5)
+
             analyses = ai_engine.analyze_bookmarks_batch(new_tweets)
             records: list[dict[str, Any]] = []
             for t in new_tweets:
@@ -222,13 +287,28 @@ async def sync_once(
         except Exception:
             break
 
+    # Refresh Graphify topology & personalized scores after inserting new bookmarks
+    if inserted > 0:
+        try:
+            import graph_analyzer
+            import profile_engine
+
+            graph_analyzer.build_graph_analysis(export_local=False)
+            profile_engine.rebuild_user_profile([])
+        except Exception:
+            pass
+
     return {"fetched": fetched, "inserted": inserted, "freebies": freebies_found, "pages": page_num}
 
 
 async def send_digest() -> str:
-    pending = db.list_pending_freebies(limit=25)
-    digest = ai_engine.build_reminder_digest(pending)
-    await send_telegram_text("📋 Your Freebie Reminder Digest\n\n" + digest)
+    import graph_analyzer
+
+    pending = db.list_pending_freebies(limit=20)
+    g_sum = graph_analyzer.get_cached_summary()
+    p_sum = db.get_user_profile_summary()
+    digest = ai_engine.build_reminder_digest(pending, graph_summary=g_sum, profile_summary=p_sum)
+    await send_telegram_text("📋 Your Personalized Freebie Digest\n\n" + digest)
     return digest
 
 
@@ -236,9 +316,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Sync X/Twitter bookmarks into Neon RAG DB")
     parser.add_argument("--backfill", type=int, default=1, help="Number of bookmark pages to fetch (default: 1)")
     parser.add_argument("--full-backfill", action="store_true", help="Walk ALL historical bookmark pages from day 1")
+    parser.add_argument("--enrich-comments", type=int, default=0, help="Backfill top comments on N existing bookmarks")
     parser.add_argument("--no-notify", action="store_true", help="Skip sending Telegram alerts during sync")
     parser.add_argument("--digest", action="store_true", help="Send a reminder digest of pending freebies")
     args = parser.parse_args()
+
+    if args.enrich_comments > 0:
+        n = asyncio.run(enrich_missing_comments(limit=args.enrich_comments))
+        print(f"[comments] enriched={n}")
+        return
 
     if args.digest:
         digest = asyncio.run(send_digest())

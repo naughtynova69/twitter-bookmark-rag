@@ -47,4 +47,8 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
           VERIFY_OFFER_PAGES: 'true'
-        run: python scout_agents.py --agent "${{ inputs.agent || 'both' }}"
+        run: |
+          python scout_agents.py --agent "${{ inputs.agent || 'both' }}"
+          python sync_bookmarks.py --enrich-comments 15
+          python graph_analyzer.py
+          python profile_engine.py

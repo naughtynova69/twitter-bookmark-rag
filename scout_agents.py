@@ -131,11 +131,15 @@ async def run_agent(client: Any, agent_role: str, pack_index: int, min_score: in
             if agent_role == "deals":
                 ok = await sync_bookmarks.send_telegram_alert(rec)
             else:
+                tweet_snip = (rec.get("text") or "").strip()[:420]
+                ext_links = [u for u in (rec.get("urls") or []) if "x.com" not in u and "twitter.com" not in u][:2]
+                links_line = ("\n🔗 Links: " + " | ".join(ext_links)) if ext_links else ""
                 ok = await sync_bookmarks.send_telegram_text(
                     f"🧠 Tech Intel [{rec['worthwhile_score']}/10 | {rec['category'].upper()}]\n\n"
                     f"{rec['offer_title']}\n"
-                    f"{rec['offer_summary']}\n\n"
-                    f"Link: {rec['tweet_url']}"
+                    f"📝 @{rec.get('author_handle','?')}:\n{tweet_snip}{links_line}\n\n"
+                    f"Takeaway: {rec['offer_summary']}\n"
+                    f"🐦 {rec['tweet_url']}"
                 )
             if ok:
                 db.mark_notified([rec["tweet_id"]])

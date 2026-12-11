@@ -79,14 +79,15 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         tweet_id, author_handle, author_name, text, tweet_url, urls, created_at,
         is_freebie, category, offer_title, offer_summary, action_steps, deadline,
         priority, status, notified, live_status, page_summary, verified_at,
-        source, worthwhile_score, embedding
+        source, worthwhile_score, top_comments, personal_score, embedding
     ) VALUES (
         %(tweet_id)s, %(author_handle)s, %(author_name)s, %(text)s, %(tweet_url)s,
         %(urls)s::jsonb, %(created_at)s,
         %(is_freebie)s, %(category)s, %(offer_title)s, %(offer_summary)s,
         %(action_steps)s::jsonb, %(deadline)s,
         %(priority)s, %(status)s, %(notified)s, %(live_status)s, %(page_summary)s,
-        %(verified_at)s, %(source)s, %(worthwhile_score)s, %(embedding)s::vector
+        %(verified_at)s, %(source)s, %(worthwhile_score)s, %(top_comments)s::jsonb,
+        %(personal_score)s, %(embedding)s::vector
     )
     ON CONFLICT (tweet_id) DO UPDATE SET
         text = EXCLUDED.text,
@@ -102,6 +103,7 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         page_summary = COALESCE(EXCLUDED.page_summary, bookmarks.page_summary),
         verified_at = COALESCE(EXCLUDED.verified_at, bookmarks.verified_at),
         worthwhile_score = GREATEST(bookmarks.worthwhile_score, EXCLUDED.worthwhile_score),
+        top_comments = CASE WHEN jsonb_array_length(EXCLUDED.top_comments) > 0 THEN EXCLUDED.top_comments ELSE bookmarks.top_comments END,
         embedding = COALESCE(EXCLUDED.embedding, bookmarks.embedding);
     """
     payload = {
@@ -126,6 +128,8 @@ def upsert_bookmark(item: dict[str, Any]) -> None:
         "verified_at": item.get("verified_at"),
         "source": item.get("source") or "bookmark",
         "worthwhile_score": int(item.get("worthwhile_score", 7)),
+        "top_comments": json.dumps(item.get("top_comments") or []),
+        "personal_score": float(item.get("personal_score", 5.0)),
         "embedding": format_vector(item.get("embedding")),
     }
     kg_triples = item.get("kg_triples") or []
@@ -215,20 +219,68 @@ def set_task_status(tweet_id: str, status: str) -> dict[str, Any] | None:
         return row
 
 
-def list_pending_freebies(limit: int = 20) -> list[dict[str, Any]]:
+def update_top_comments(tweet_id: str, comments: list[dict[str, Any]]) -> None:
+    if not comments:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE bookmarks SET top_comments = %s::jsonb WHERE tweet_id = %s",
+            (json.dumps(comments), tweet_id),
+        )
+        conn.commit()
+
+
+def list_bookmarks_needing_comments(limit: int = 25) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        return conn.execute(
+            """
+            SELECT tweet_id, author_handle, offer_title
+            FROM bookmarks
+            WHERE source = 'bookmark' AND jsonb_array_length(top_comments) = 0
+            ORDER BY is_freebie DESC, bookmarked_at DESC
+            LIMIT %s
+            """,
+            (limit,),
+        ).fetchall()
+
+
+def list_pending_freebies(limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
     sql = """
-    SELECT tweet_id, author_handle, offer_title, offer_summary, action_steps,
-           deadline, priority, status, live_status, page_summary, tweet_url, urls, bookmarked_at
+    SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
+           deadline, priority, status, live_status, page_summary, top_comments,
+           personal_score, worthwhile_score, source, tweet_url, urls, bookmarked_at
     FROM bookmarks
     WHERE is_freebie = TRUE AND status = 'todo' AND live_status <> 'expired'
     ORDER BY
+        personal_score DESC,
         CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
         CASE live_status WHEN 'active' THEN 1 WHEN 'gated' THEN 2 WHEN 'waitlist' THEN 3 ELSE 4 END,
         bookmarked_at DESC
-    LIMIT %s;
+    LIMIT %s OFFSET %s;
     """
     with get_conn() as conn:
-        return conn.execute(sql, (limit,)).fetchall()
+        return conn.execute(sql, (limit, offset)).fetchall()
+
+
+def list_for_you(limit: int = 8, offset: int = 0) -> list[dict[str, Any]]:
+    """Personalized top picks ranked by Vijay's timeline & feedback algorithm."""
+    sql = """
+    SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
+           deadline, priority, status, live_status, page_summary, top_comments,
+           personal_score, worthwhile_score, source, category, tweet_url, urls, bookmarked_at
+    FROM bookmarks
+    WHERE status NOT IN ('done', 'ignored', 'expired') AND live_status <> 'expired'
+    ORDER BY personal_score DESC, bookmarked_at DESC
+    LIMIT %s OFFSET %s;
+    """
+    with get_conn() as conn:
+        return conn.execute(sql, (limit, offset)).fetchall()
+
+
+def get_user_profile_summary() -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT profile_summary FROM user_profile WHERE id = 1").fetchone()
+        return row["profile_summary"] if row and row.get("profile_summary") else ""
 
 
 def search_bookmarks(
@@ -290,6 +342,8 @@ def search_bookmarks(
             OR word_similarity(%(q)s, text) > 0.25
             OR text ILIKE %(like)s
             OR offer_title ILIKE %(like)s
+            OR top_comments::text ILIKE %(like)s
+            OR coalesce(page_summary, '') ILIKE %(like)s
         ) {freebie_clause}
         LIMIT 30
     ),
@@ -318,7 +372,8 @@ def search_bookmarks(
     SELECT b.tweet_id, b.author_handle, b.text, b.tweet_url, b.urls,
            b.is_freebie, b.category, b.offer_title, b.offer_summary,
            b.action_steps, b.deadline, b.priority, b.status,
-           b.live_status, b.page_summary, b.bookmarked_at,
+           b.live_status, b.page_summary, b.top_comments, b.personal_score,
+           b.source, b.bookmarked_at,
            f.rrf_score AS score,
            COALESCE(
                (SELECT json_agg(e.relation || ':' || n.name)
@@ -378,18 +433,18 @@ def query_knowledge_graph(topic: str, limit: int = 12) -> list[dict[str, Any]]:
         return conn.execute(sql, (like, topic, topic, limit)).fetchall()
 
 
-def list_by_source(source: str, limit: int = 12) -> list[dict[str, Any]]:
+def list_by_source(source: str, limit: int = 12, offset: int = 0) -> list[dict[str, Any]]:
     sql = """
-    SELECT tweet_id, author_handle, offer_title, offer_summary, action_steps,
-           deadline, priority, status, live_status, page_summary, worthwhile_score,
-           category, tweet_url, bookmarked_at
+    SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
+           deadline, priority, status, live_status, page_summary, top_comments,
+           worthwhile_score, personal_score, category, tweet_url, urls, bookmarked_at
     FROM bookmarks
     WHERE source = %s AND live_status <> 'expired' AND status <> 'ignored'
-    ORDER BY bookmarked_at DESC, worthwhile_score DESC
-    LIMIT %s;
+    ORDER BY personal_score DESC, bookmarked_at DESC
+    LIMIT %s OFFSET %s;
     """
     with get_conn() as conn:
-        return conn.execute(sql, (source, limit)).fetchall()
+        return conn.execute(sql, (source, limit, offset)).fetchall()
 
 
 def get_stats() -> dict[str, int]:

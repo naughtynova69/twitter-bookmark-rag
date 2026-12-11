@@ -1,6 +1,7 @@
 .env
 cookies.json
 browser_profile/
+graphify-out/
 __pycache__/
 *.pyc
 .venv/
