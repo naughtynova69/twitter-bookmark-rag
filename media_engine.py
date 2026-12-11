@@ -31,11 +31,47 @@ def download_telegram_file(file_id: str) -> tuple[bytes, str]:
         return data, fpath
 
 
+def _gemini_multimodal(mime_type: str, data_bytes: bytes, prompt: str, max_tokens: int = 900) -> str:
+    """Native Google AI Studio Gemini 2.5 Flash multimodal call ($0, no billing, reads images/PDFs/diagrams)."""
+    if not settings.GEMINI_API_KEY:
+        return ""
+    import time
+    import jarvis_fast
+
+    t0 = time.perf_counter()
+    b64 = base64.b64encode(data_bytes).decode("ascii")
+    r = httpx.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent",
+        params={"key": settings.GEMINI_API_KEY},
+        json={
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": mime_type, "data": b64}},
+                    ]
+                }
+            ],
+            "generationConfig": {"temperature": 0.15, "maxOutputTokens": max_tokens},
+        },
+        timeout=35.0,
+    )
+    r.raise_for_status()
+    cands = r.json().get("candidates") or []
+    parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+    txt = "".join(str(p.get("text") or "") for p in parts).strip()
+    if txt:
+        jarvis_fast.record_api_call("gemini", settings.GEMINI_MODEL, latency_ms=int((time.perf_counter() - t0) * 1000))
+    return txt
+
+
 def analyze_image(img_bytes: bytes, caption: str = "") -> dict[str, str]:
     """
-    2-Tier $0 Multimodal Vision:
-    1) Primary: Cloudflare Workers AI 24B Vision (@cf/mistralai/mistral-small-3.1-24b-instruct, 0 Requesty calls).
-    2) Fallback: Requesty google/gemma-4-31b-it (262K ctx Vision, budget-guarded).
+    4-Tier $0 Multimodal Vision:
+    1) Primary: Google AI Studio gemini-2.5-flash (2.1s, native OCR/charts/1M ctx, 0 billing).
+    2) Backup 1: Cloudflare Workers AI 24B Vision (@cf/mistralai/mistral-small-3.1-24b-instruct).
+    3) Backup 2: NVIDIA NIM nemotron-3.5-super-vl-120b-a12b (2.3s, 120B MoE Vision).
+    4) Backup 3: Requesty google/gemma-4-31b-it (budget-guarded).
     """
     import time
     import jarvis_fast
@@ -57,7 +93,13 @@ def analyze_image(img_bytes: bytes, caption: str = "") -> dict[str, str]:
         }
     ]
     raw = ""
-    if settings.CLOUDFLARE_ACCOUNT_ID and settings.CLOUDFLARE_API_TOKEN:
+    if settings.GEMINI_API_KEY:
+        try:
+            raw = _gemini_multimodal("image/jpeg", img_bytes, prompt, max_tokens=500)
+        except Exception:
+            raw = ""
+
+    if not raw and settings.CLOUDFLARE_ACCOUNT_ID and settings.CLOUDFLARE_API_TOKEN:
         t0 = time.perf_counter()
         try:
             r = httpx.post(
@@ -118,9 +160,26 @@ def analyze_image(img_bytes: bytes, caption: str = "") -> dict[str, str]:
 
 
 def extract_document_text(doc_bytes: bytes, filename: str) -> str:
-    """Extract clean text from PDF or plain-text/code/JSON/CSV documents ($0, works on Vercel)."""
+    """
+    Extract rich content from PDF or text/code/JSON/CSV documents ($0, works on Vercel):
+    - PDFs <= 8 MB use native Google AI Studio gemini-2.5-flash (reads charts, tables, scanned pages, equations!).
+    - Automatic pypdf fallback if Gemini is unavailable or PDF is larger.
+    """
     low = (filename or "").lower()
     if low.endswith(".pdf"):
+        if settings.GEMINI_API_KEY and len(doc_bytes) <= 8 * 1024 * 1024:
+            try:
+                g_txt = _gemini_multimodal(
+                    "application/pdf",
+                    doc_bytes,
+                    "Extract a dense, structured summary of this PDF including key facts, numbers, tables, diagrams, URLs, promo codes, and technical takeaways (plain text, <=3500 chars).",
+                    max_tokens=1200,
+                )
+                if g_txt and len(g_txt) > 40:
+                    return g_txt[:4500]
+            except Exception:
+                pass
+
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(doc_bytes))

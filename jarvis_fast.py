@@ -361,12 +361,13 @@ def get_fleet_telemetry() -> dict[str, Any]:
             ).fetchall()
         req_used = sum(int(r["calls"]) for r in rows if r["provider"] == "requesty")
         nim_used = sum(int(r["calls"]) for r in rows if r["provider"] == "nvidia_nim")
+        gem_used = sum(int(r["calls"]) for r in rows if r["provider"] == "gemini")
         groq_used = sum(int(r["calls"]) for r in rows if r["provider"] == "groq")
         cf_used = sum(int(r["calls"]) for r in rows if r["provider"] == "cloudflare")
         cache_hits = sum(int(r["cache_hits"]) for r in rows)
         saved_chars = sum(int(r["saved_chars"]) for r in rows)
         avg_lat: dict[str, int] = {}
-        for p in ("requesty", "nvidia_nim", "groq", "cloudflare", "cache"):
+        for p in ("requesty", "nvidia_nim", "gemini", "groq", "cloudflare", "cache"):
             p_rows = [r for r in rows if r["provider"] == p]
             tot_c = sum(int(r["calls"]) + int(r["cache_hits"]) for r in p_rows)
             tot_ms = sum(int(r["total_latency_ms"]) for r in p_rows)
@@ -377,6 +378,7 @@ def get_fleet_telemetry() -> dict[str, Any]:
             "requesty_cap": 180,
             "requesty_org_limit": 200,
             "nim_calls": nim_used,
+            "gemini_calls": gem_used,
             "groq_calls": groq_used,
             "cf_calls": cf_used,
             "cache_hits": cache_hits,
@@ -389,6 +391,7 @@ def get_fleet_telemetry() -> dict[str, Any]:
             "requesty_cap": 180,
             "requesty_org_limit": 200,
             "nim_calls": 0,
+            "gemini_calls": 0,
             "groq_calls": 0,
             "cf_calls": 0,
             "cache_hits": 0,

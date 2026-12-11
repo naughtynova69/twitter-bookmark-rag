@@ -37,6 +37,10 @@ class Settings:
     NVIDIA_NIM_API_KEY: str = os.getenv("NVIDIA_NIM_API_KEY", "").strip()
     NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b").strip()
     NVIDIA_NIM_FAST_MODEL: str = os.getenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b").strip()
+
+    # Google AI Studio ($0 no-billing multimodal: native images, PDFs with charts, audio/video)
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
     BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "10"))
 
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
