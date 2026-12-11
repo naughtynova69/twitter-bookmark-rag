@@ -304,6 +304,98 @@ def get_project_pitch() -> str:
         return "PocketRadix — a CS undergrad part-time research project."
 
 
+def get_search_mode() -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT search_mode FROM user_profile WHERE id = 1").fetchone()
+        mode = (row or {}).get("search_mode") or "ai"
+        return mode if mode in ("ai", "db", "web") else "ai"
+
+
+def set_search_mode(mode: str) -> str:
+    clean = mode if mode in ("ai", "db", "web") else "ai"
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_profile (id, search_mode, updated_at)
+            VALUES (1, %s, NOW())
+            ON CONFLICT (id) DO UPDATE SET search_mode = EXCLUDED.search_mode, updated_at = NOW();
+            """,
+            (clean,),
+        )
+        conn.commit()
+    return clean
+
+
+def structured_db_search(
+    text_query: str,
+    *,
+    category: str | None = None,
+    status: str | None = None,
+    live_status: str | None = None,
+    source: str | None = None,
+    author: str | None = None,
+    min_score: float | None = None,
+    limit: int = 10,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Instant (<100ms, 0 LLM tokens) traditional SQL database search with power filters."""
+    clauses = ["TRUE"]
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+
+    if category:
+        clauses.append("lower(category) LIKE %(cat)s")
+        params["cat"] = f"%{category.lower()}%"
+    if status:
+        clauses.append("lower(status) = %(status)s")
+        params["status"] = status.lower()
+    if live_status:
+        clauses.append("lower(live_status) = %(live)s")
+        params["live"] = live_status.lower()
+    if source:
+        clauses.append("lower(source) LIKE %(source)s")
+        params["source"] = f"%{source.lower()}%"
+    if author:
+        clauses.append("lower(author_handle) LIKE %(author)s")
+        params["author"] = f"%{author.lstrip('@').lower()}%"
+    if min_score is not None:
+        clauses.append("GREATEST(personal_score, worthwhile_score) >= %(min_score)s")
+        params["min_score"] = min_score
+
+    q = (text_query or "").strip()
+    if q:
+        clauses.append(
+            "("
+            "search_tsv @@ websearch_to_tsquery('english', %(q)s) "
+            "OR text ILIKE %(like)s "
+            "OR coalesce(offer_title, '') ILIKE %(like)s "
+            "OR coalesce(offer_summary, '') ILIKE %(like)s "
+            "OR top_comments::text ILIKE %(like)s "
+            "OR word_similarity(%(q)s, coalesce(offer_title, '') || ' ' || text) > 0.28"
+            ")"
+        )
+        params["q"] = q
+        params["like"] = f"%{q}%"
+
+    where_sql = " AND ".join(clauses)
+    order_sql = (
+        "ts_rank_cd(search_tsv, websearch_to_tsquery('english', %(q)s)) DESC, personal_score DESC, bookmarked_at DESC"
+        if q
+        else "personal_score DESC, bookmarked_at DESC"
+    )
+
+    sql = f"""
+    SELECT tweet_id, author_handle, text, offer_title, offer_summary, action_steps,
+           deadline, priority, status, live_status, page_summary, top_comments,
+           personal_score, worthwhile_score, source, category, tweet_url, urls, bookmarked_at
+    FROM bookmarks
+    WHERE {where_sql}
+    ORDER BY {order_sql}
+    LIMIT %(limit)s OFFSET %(offset)s;
+    """
+    with get_conn() as conn:
+        return conn.execute(sql, params).fetchall()
+
+
 def set_project_pitch(pitch: str) -> None:
     with get_conn() as conn:
         conn.execute(

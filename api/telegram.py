@@ -24,6 +24,7 @@ import evolution_engine
 import graph_analyzer
 import orchestrator
 import profile_engine
+import search_engine
 from config import settings
 
 TG_API = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}"
@@ -97,10 +98,10 @@ def _persistent_keyboard() -> dict[str, Any]:
     """Always-visible bottom button dock right beside the Telegram Menu button."""
     return {
         "keyboard": [
-            [{"text": "🎯 For You"}, {"text": "🤖 Agents"}, {"text": "✉️ Outreach"}],
+            [{"text": "🔎 Search"}, {"text": "🎯 For You"}, {"text": "🤖 Agents"}],
             [{"text": "🤖 AI"}, {"text": "☁️ VPS"}, {"text": "🛡 VPN"}],
             [{"text": "🔧 HW & IoT"}, {"text": "📚 Learn"}, {"text": "🏆 Grants"}],
-            [{"text": "🎁 Freebies"}, {"text": "📋 Digest"}, {"text": "📊 Stats"}],
+            [{"text": "✉️ Outreach"}, {"text": "🎁 Freebies"}, {"text": "📋 Digest"}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -435,30 +436,82 @@ def _trigger_github_sync() -> tuple[bool, str]:
     return False, f"GitHub dispatch failed ({resp.status_code}): {resp.text[:160]}"
 
 
-def _exa_style_rag_search(chat_id: int | str, query: str) -> None:
-    """$0 Exa-style neural query expansion + 4-signal RRF + Graphify-aware Groq answer."""
-    expanded = ai_engine.expand_search_query(query)
-    q_vec = ai_engine.embed_text(query)
+def _send_search_hub(chat_id: int | str) -> None:
+    mode = db.get_search_mode()
+    labels = {
+        "ai": "🧠 AI Prompt (Exa-Style Neural + KG)",
+        "db": "🗄 Database Search (Instant SQL + Filters)",
+        "web": "🌐 Google-Style Web + Index Search",
+    }
+    msg = (
+        f"🔎 <b>3-Mode Search Engine</b>\n"
+        f"<b>Active Mode:</b> <i>{labels[mode]}</i>\n\n"
+        f"Tap a mode below so any message you type uses it, or use direct commands anytime:\n\n"
+        f"• <b>🧠 AI Prompt:</b> <code>/ask what free GPU or Claude credits do I have?</code>\n"
+        f"• <b>🗄 Database:</b> <code>/db gemini live:active min:8</code>\n"
+        f"   <i>Filters:</i> <code>cat:vps</code> <code>status:todo</code> <code>live:active</code> <code>by:@user</code> <code>min:8</code>\n"
+        f"• <b>🌐 Web Index:</b> <code>/web free GPU credits for students 2026</code>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": ("✅ " if mode == "ai" else "") + "🧠 AI Prompt", "callback_data": "smode:ai"},
+                {"text": ("✅ " if mode == "db" else "") + "🗄 Database", "callback_data": "smode:db"},
+                {"text": ("✅ " if mode == "web" else "") + "🌐 Web Index", "callback_data": "smode:web"},
+            ]
+        ]
+    }
+    _send(chat_id, msg, reply_markup=kb)
 
-    # Combine primary query + expanded neural keywords + KG entity hits
-    seen: dict[str, dict[str, Any]] = {}
-    for q_str in (query, expanded["keywords"]):
-        if not q_str:
-            continue
-        for row in db.search_bookmarks(q_str, q_vec, limit=6):
-            tid = row["tweet_id"]
-            if tid not in seen or float(row.get("score") or 0) > float(seen[tid].get("score") or 0):
-                seen[tid] = row
 
-    matches = sorted(seen.values(), key=lambda r: (float(r.get("score") or 0), float(r.get("personal_score") or 0)), reverse=True)[:5]
-    g_sum = graph_analyzer.get_cached_summary()
-    p_sum = db.get_user_profile_summary()
-    answer = ai_engine.rag_answer(query, matches, graph_summary=g_sum, profile_summary=p_sum)
+def _run_ai_search(chat_id: int | str, query: str) -> None:
+    answer, _ = search_engine.ai_prompt_search(query)
     _send(
         chat_id,
         _format_llm_html(answer),
         parse_mode="HTML",
-        reply_markup={"inline_keyboard": [[{"text": "🎯 Top 10 For You", "callback_data": "nav:foryou:0"}, {"text": "🤖 Agents", "callback_data": "nav:agents:0"}]]},
+        reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}, {"text": "🎯 Top 10 For You", "callback_data": "nav:foryou:0"}]]},
+    )
+
+
+def _run_db_search(chat_id: int | str, query: str) -> None:
+    rows, parsed = search_engine.traditional_db_search(query, limit=PAGE_SIZE, offset=0)
+    active_filters = [f"{k}:{v}" for k, v in parsed.items() if k != "text_query" and v is not None]
+    f_note = f" <i>({' '.join(active_filters)})</i>" if active_filters else ""
+    if not rows:
+        _send(
+            chat_id,
+            f"🗄 <b>Database Search:</b> <code>{_esc(query)}</code>{f_note}\n\nNo exact DB matches found. Try <code>/ask {_esc(query)}</code> or <code>/web {_esc(query)}</code>!",
+            reply_markup={"inline_keyboard": [[{"text": "🔎 Search Modes", "callback_data": "nav:search:0"}]]},
+        )
+        return
+    _send(chat_id, f"🗄 <b>Database Results for</b> <code>{_esc(query)}</code>{f_note} <i>(Top {len(rows)} exact matches, 0 LLM tokens)</i>")
+    for item in rows:
+        card_text, card_kb = _format_item_card(item)
+        _send(chat_id, card_text, reply_markup=card_kb)
+
+
+def _run_web_search(chat_id: int | str, query: str) -> None:
+    res = asyncio.run(search_engine.google_style_search(query, limit=8))
+    items = res.get("results") or []
+    engine = res.get("engine") or "Open Meta-Search"
+    if not items:
+        _send(chat_id, f"🌐 <b>Web Search:</b> No results found for <code>{_esc(query)}</code>.")
+        return
+    lines = [f"🌐 <b>Web + Index Results:</b> <code>{_esc(query)}</code>\n<i>Engine: {_esc(engine)}</i>\n"]
+    for i, it in enumerate(items, 1):
+        badge = "⭐" if it["source"] == "Your DB" else "🌐"
+        lines.append(
+            f"{badge} <b>{i}. {_esc(it['title'])}</b>\n"
+            f"   <i>{_esc(it['source'])} · {_esc(it['domain'])}</i>\n"
+            f"   {_esc(it['snippet'])}\n"
+            f"   {_esc(it['url'])}"
+        )
+    _send(
+        chat_id,
+        "\n\n".join(lines),
+        parse_mode="HTML",
+        reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}]]},
     )
 
 
@@ -473,11 +526,23 @@ def handle_update(update: dict[str, Any]) -> None:
             return
 
         parts = data.split(":", 2)
+        if len(parts) == 2 and parts[0] == "smode":
+            new_mode = db.set_search_mode(parts[1])
+            labels = {"ai": "🧠 AI Prompt", "db": "🗄 Database SQL", "web": "🌐 Google-Style Web"}
+            _send(
+                chat_id,
+                f"✅ Default search mode switched to <b>{labels[new_mode]}</b>.\nJust type any query now!",
+                reply_markup=_main_menu_kb(),
+            )
+            return
+
         if len(parts) == 3 and parts[0] == "nav":
             _, view, off_str = parts
             offset = int(off_str) if off_str.isdigit() else 0
             if view == "menu":
                 _send(chat_id, "⚡ <b>Vijay's 6-Agent Cloud Command Center</b>", reply_markup=_main_menu_kb())
+            elif view == "search":
+                _send_search_hub(chat_id)
             elif view == "agents":
                 _send_agents_dashboard(chat_id)
             elif view == "outreach":
@@ -646,14 +711,44 @@ def handle_update(update: dict[str, Any]) -> None:
     elif text.startswith("/sync") or text == "🔄 Sync":
         _, status_msg = _trigger_github_sync()
         _send(chat_id, f"🔄 {_esc(status_msg)}", reply_markup=_main_menu_kb())
-    elif text.startswith("/search"):
-        q = text[len("/search") :].strip()
+    elif text.startswith("/search") or text == "🔎 Search":
+        q = text[len("/search") :].strip() if text.startswith("/search") else ""
         if not q:
-            _send(chat_id, "Usage: <code>/search free GPU credits for student</code>")
-            return
-        _exa_style_rag_search(chat_id, q)
+            _send_search_hub(chat_id)
+        else:
+            mode = db.get_search_mode()
+            if mode == "db":
+                _run_db_search(chat_id, q)
+            elif mode == "web":
+                _run_web_search(chat_id, q)
+            else:
+                _run_ai_search(chat_id, q)
+    elif text.startswith("/ask"):
+        q = text[len("/ask") :].strip()
+        if not q:
+            _send(chat_id, "Usage: <code>/ask what free GPU or Claude credits do I have?</code>")
+        else:
+            _run_ai_search(chat_id, q)
+    elif text.startswith("/db"):
+        q = text[len("/db") :].strip()
+        if not q:
+            _send(chat_id, "Usage: <code>/db gemini live:active min:8</code>\nFilters: <code>cat:</code> <code>status:</code> <code>live:</code> <code>source:</code> <code>by:@user</code> <code>min:</code>")
+        else:
+            _run_db_search(chat_id, q)
+    elif text.startswith("/web"):
+        q = text[len("/web") :].strip()
+        if not q:
+            _send(chat_id, "Usage: <code>/web free AI API credits 2026</code>")
+        else:
+            _run_web_search(chat_id, q)
     else:
-        _exa_style_rag_search(chat_id, text)
+        mode = db.get_search_mode()
+        if mode == "db":
+            _run_db_search(chat_id, text)
+        elif mode == "web":
+            _run_web_search(chat_id, text)
+        else:
+            _run_ai_search(chat_id, text)
 
 
 class handler(BaseHTTPRequestHandler):
