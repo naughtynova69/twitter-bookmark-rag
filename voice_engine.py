@@ -11,7 +11,7 @@ import ai_engine
 from config import settings
 
 JARVIS_VOICE = "en-GB-RyanNeural"  # Calm, articulate British male Jarvis voice ($0 via edge-tts)
-DEFAULT_VOICE_RATE = "+50%"        # 1.5x brisk speed (adjustable anytime via /speed)
+DEFAULT_VOICE_RATE = "+20%"        # 1.2x crisp Jarvis speed
 
 
 def _clean_for_speech(text: str, max_chars: int = 750) -> str:
