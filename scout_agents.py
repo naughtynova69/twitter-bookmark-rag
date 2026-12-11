@@ -78,6 +78,17 @@ AGENTS: dict[str, dict[str, Any]] = {
         "subreddits": ["learnprogramming", "eFreebies"],
         "devto_tag": "opensource",
     },
+    "grants": {
+        "id": "agent_grants",
+        "name": "Hackathons & Research Grants",
+        "emoji": "🏆",
+        "verify_pages": True,
+        "alert_threshold": 8,
+        "hn_query": "AI hackathon free credits OR research compute grant",
+        "gh_query": "topic:hackathon OR topic:research-grant stars:>50",
+        "subreddits": ["MachineLearning", "hackathons"],
+        "devto_tag": "hackathon",
+    },
 }
 
 _X_CIRCUIT_OPEN = False
@@ -302,7 +313,7 @@ async def run_scouts(agent_choice: str = "all", notify: bool = True) -> dict[str
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the 5 Self-Improving Multi-Source Cloud Agents")
-    parser.add_argument("--agent", choices=["all", "ai", "cloud", "vpn", "hw", "learn"], default="all")
+    parser.add_argument("--agent", choices=["all", "ai", "cloud", "vpn", "hw", "learn", "grants"], default="all")
     parser.add_argument("--no-notify", action="store_true")
     args = parser.parse_args()
 

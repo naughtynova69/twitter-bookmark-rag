@@ -37,6 +37,11 @@ SEED_STRATEGIES: dict[str, list[tuple[str, str]]] = {
         ("x", '("research fellowship" OR "funded internship" OR "summer research" OR "grant") (AI OR CS OR engineering) min_faves:20 lang:en'),
         ("x", '("distributed systems" OR "compiler" OR "operating system" OR "database internals") (github.com OR free OR guide) min_faves:35 lang:en'),
     ],
+    "grants": [
+        ("x", '(hackathon) ("free credits" OR "API credits" OR "free tokens" OR "GPU credits" OR "compute grant") -crypto -web3 min_faves:10 lang:en'),
+        ("x", '("research grant" OR "compute grant" OR "researcher access" OR "academic credits") (AI OR LLM OR GPU OR cloud) -crypto min_faves:12 lang:en'),
+        ("x", '("startup credits" OR "builder grant" OR "developer grant") (AI OR API OR cloud OR OpenAI OR Anthropic OR Modal OR Groq) -crypto min_faves:12 lang:en'),
+    ],
 }
 
 

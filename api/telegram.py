@@ -9,6 +9,7 @@ import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus
 
 import httpx
 
@@ -96,10 +97,10 @@ def _persistent_keyboard() -> dict[str, Any]:
     """Always-visible bottom button dock right beside the Telegram Menu button."""
     return {
         "keyboard": [
-            [{"text": "🎯 For You"}, {"text": "🤖 Agents"}, {"text": "🎁 Freebies"}],
+            [{"text": "🎯 For You"}, {"text": "🤖 Agents"}, {"text": "✉️ Outreach"}],
             [{"text": "🤖 AI"}, {"text": "☁️ VPS"}, {"text": "🛡 VPN"}],
-            [{"text": "🔧 HW & IoT"}, {"text": "📚 Learn"}, {"text": "🕸 Graphify"}],
-            [{"text": "📋 Digest"}, {"text": "📊 Stats"}],
+            [{"text": "🔧 HW & IoT"}, {"text": "📚 Learn"}, {"text": "🏆 Grants"}],
+            [{"text": "🎁 Freebies"}, {"text": "📋 Digest"}, {"text": "📊 Stats"}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -117,6 +118,7 @@ AGENT_META = [
     ("agent_vpn", "🛡", "VPN, Privacy & Network", "/vpn"),
     ("agent_hw", "🔧", "Hardware, IoT & Embedded", "/hw"),
     ("agent_learn", "📚", "SWE, Systems & Learning", "/learn"),
+    ("agent_grants", "🏆", "Hackathons & Grants", "/grants"),
 ]
 
 
@@ -219,6 +221,9 @@ def _send_paginated_list(chat_id: int | str, kind: str, offset: int = 0) -> None
     elif kind == "agent_learn":
         items = db.list_by_source("agent_learn", limit=fetch_n, offset=offset)
         header = "📚 <b>Agent 5 — Top 10 SWE & Learning</b>"
+    elif kind == "agent_grants":
+        items = db.list_by_source("agent_grants", limit=fetch_n, offset=offset)
+        header = "🏆 <b>Agent 6 — Top 10 Token Hackathons & Grants</b>"
     elif kind == "deals":
         items = db.list_by_source("agent_deals", limit=fetch_n, offset=offset)
         header = "🔥 <b>Top 10 Cloud Deals</b>"
@@ -298,11 +303,68 @@ def _send_agents_dashboard(chat_id: int | str) -> None:
             [
                 {"text": "🔧 HW & IoT", "callback_data": "nav:agent_hw:0"},
                 {"text": "📚 Learn", "callback_data": "nav:agent_learn:0"},
-                {"text": "🎯 For You", "callback_data": "nav:foryou:0"},
+                {"text": "🏆 Grants", "callback_data": "nav:agent_grants:0"},
+            ],
+            [
+                {"text": "✉️ Outreach Co-Pilot", "callback_data": "nav:outreach:0"},
+                {"text": "🕸 Graphify Map", "callback_data": "nav:insights:0"},
             ],
         ]
     }
     _send(chat_id, "\n".join(lines), reply_markup=inline_kb)
+
+
+def _send_outreach_queue(chat_id: int | str, offset: int = 0) -> None:
+    """PocketRadix Outreach Co-Pilot: ready-to-send tailored drafts + 1-click Open DM deep link."""
+    offset = max(0, min(offset, TOP_LIMIT - 1))
+    fetch_n = min(PAGE_SIZE, max(0, TOP_LIMIT - offset))
+    leads = db.list_outreach_leads(limit=fetch_n, offset=offset)
+    if not leads:
+        _send(
+            chat_id,
+            "✉️ <b>PocketRadix Outreach Queue</b>\n\nNo pending leads right now! New leads are drafted automatically every 3h cloud sweep.\n"
+            "Tip: Update your project pitch anytime with <code>/setproject PocketRadix is ...</code>",
+            reply_markup=_main_menu_kb(),
+        )
+        return
+
+    _send(
+        chat_id,
+        f"✉️ <b>PocketRadix Outreach Co-Pilot</b> <i>(#{offset + 1}–#{offset + len(leads)} of Top {TOP_LIMIT})</i>\n"
+        f"<i>Tap 'Open DM' to launch X with your draft pre-filled, review &amp; send yourself!</i>",
+    )
+    for ld in leads:
+        handle = ld["handle"]
+        draft = ld["draft_message"]
+        dm_url = f"https://x.com/messages/compose?text={quote_plus(draft)}"
+        profile_url = f"https://x.com/{handle}"
+        card = (
+            f"<b>@{_esc(handle)}</b> · <i>{_esc(ld.get('company_or_role') or 'Credits/Grants')}</i>\n"
+            f"<b>Why:</b> {_esc(ld['reason'])}\n"
+            + (f"<b>Post:</b> {_esc(ld['source_tweet_url'])}\n" if ld.get("source_tweet_url") else "")
+            + f"\n<b>Ready-to-Send Draft (tap to copy):</b>\n<code>{_esc(draft)}</code>"
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "✉️ Open DM", "url": dm_url},
+                    {"text": "👤 Open Profile", "url": profile_url},
+                ],
+                [
+                    {"text": "✅ Mark Sent", "callback_data": f"lead:sent:{handle}"},
+                    {"text": "⏭ Skip", "callback_data": f"lead:skipped:{handle}"},
+                ],
+            ]
+        }
+        _send(chat_id, card, reply_markup=kb)
+
+    nav_row = []
+    if offset >= PAGE_SIZE:
+        nav_row.append({"text": "⬅️ Prev", "callback_data": f"nav:outreach:{offset - PAGE_SIZE}"})
+    if len(leads) == fetch_n and (offset + len(leads)) < TOP_LIMIT:
+        nav_row.append({"text": "Next ➡️", "callback_data": f"nav:outreach:{offset + PAGE_SIZE}"})
+    nav_row.append({"text": "🤖 Agents", "callback_data": "nav:agents:0"})
+    _send(chat_id, "<i>Outreach Queue Navigation</i>", reply_markup={"inline_keyboard": [nav_row]})
 
 
 def _send_insights(chat_id: int | str) -> None:
@@ -415,10 +477,12 @@ def handle_update(update: dict[str, Any]) -> None:
             _, view, off_str = parts
             offset = int(off_str) if off_str.isdigit() else 0
             if view == "menu":
-                _send(chat_id, "⚡ <b>Vijay's 5-Agent Cloud Command Center</b>", reply_markup=_main_menu_kb())
+                _send(chat_id, "⚡ <b>Vijay's 6-Agent Cloud Command Center</b>", reply_markup=_main_menu_kb())
             elif view == "agents":
                 _send_agents_dashboard(chat_id)
-            elif view in ("foryou", "todo", "deals", "intel", "agent_ai", "agent_cloud", "agent_vpn", "agent_hw", "agent_learn"):
+            elif view == "outreach":
+                _send_outreach_queue(chat_id, offset)
+            elif view in ("foryou", "todo", "deals", "intel", "agent_ai", "agent_cloud", "agent_vpn", "agent_hw", "agent_learn", "agent_grants"):
                 _send_paginated_list(chat_id, view, offset)
             elif view == "insights":
                 _send_insights(chat_id)
@@ -435,6 +499,22 @@ def handle_update(update: dict[str, Any]) -> None:
             elif view == "sync":
                 _, status_msg = _trigger_github_sync()
                 _send(chat_id, f"🔄 {_esc(status_msg)}", reply_markup=_main_menu_kb())
+            return
+
+        if len(parts) == 3 and parts[0] == "lead":
+            _, new_status, handle = parts
+            updated = db.set_outreach_status(handle, new_status)
+            if updated and msg_id:
+                label = "✅ Marked SENT" if new_status == "sent" else "⏭ Skipped"
+                _tg_call(
+                    "editMessageText",
+                    {
+                        "chat_id": chat_id,
+                        "message_id": msg_id,
+                        "text": f"{label}: @{handle} ({updated.get('company_or_role') or ''})",
+                        "disable_web_page_preview": True,
+                    },
+                )
             return
 
         if len(parts) == 3 and parts[0] == "status":
@@ -512,6 +592,26 @@ def handle_update(update: dict[str, Any]) -> None:
         _send_paginated_list(chat_id, "agent_hw", 0)
     elif text.startswith("/learn") or text == "📚 Learn":
         _send_paginated_list(chat_id, "agent_learn", 0)
+    elif text.startswith("/grants") or text == "🏆 Grants":
+        _send_paginated_list(chat_id, "agent_grants", 0)
+    elif text.startswith("/outreach") or text == "✉️ Outreach":
+        _send_outreach_queue(chat_id, 0)
+    elif text.startswith("/setproject"):
+        pitch = text[len("/setproject") :].strip()
+        if not pitch:
+            _send(chat_id, f"Current pitch:\n<code>{_esc(db.get_project_pitch())}</code>\n\nUpdate with: <code>/setproject PocketRadix is ...</code>")
+        else:
+            db.set_project_pitch(pitch)
+            _send(chat_id, f"✅ Updated PocketRadix pitch! Future outreach drafts will use:\n<code>{_esc(pitch)}</code>")
+    elif text.startswith("/watch"):
+        handle = text[len("/watch") :].strip()
+        if not handle:
+            cur = db.list_watchlist_handles()
+            wl = ", ".join(f"@{r['handle']}" for r in cur) if cur else "None yet"
+            _send(chat_id, f"👀 <b>Freebie Watchlist:</b> {_esc(wl)}\n\nAdd one: <code>/watch @handle</code>")
+        else:
+            clean = db.add_watchlist_handle(handle)
+            _send(chat_id, f"✅ Added <b>@{_esc(clean)}</b> to your freebie-poster watchlist!")
     elif text.startswith("/deals") or text == "🔥 Deals":
         _send_paginated_list(chat_id, "deals", 0)
     elif text.startswith("/intel") or text == "🧠 Intel":

@@ -348,6 +348,14 @@ SCOUT_PROMPTS = {
         '"t":"4-9 word title","s":"1-sentence takeaway","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
         '"kg":[["PROVIDES|HOSTED_ON|MENTIONS","short entity"]]}]}'
     ),
+    "grants": (
+        "You are Agent 6 (Token-Granting Hackathons & Research Grants Hunter) for Vijay (CS undergrad & part-time AI/systems researcher).\n"
+        "ONLY score >= 7 if the hackathon or grant program EXPLICITLY provides free API tokens, GPU compute, cloud credits, or cash/hardware grants.\n"
+        "STRICTLY score 0-3 (reject) any hackathon or event that does NOT give free tokens, credits, or grants.\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"hackathon|grant|research_credits",'
+        '"t":"4-9 word title","s":"1-sentence summary of free tokens/credits provided","steps":["how to apply/claim"],'
+        '"d":"deadline or null","p":"high|medium|low","kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
+    ),
 }
 
 

@@ -296,6 +296,104 @@ def get_user_profile_summary() -> str:
         return row["profile_summary"] if row and row.get("profile_summary") else ""
 
 
+def get_project_pitch() -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT project_pitch FROM user_profile WHERE id = 1").fetchone()
+        if row and row.get("project_pitch"):
+            return row["project_pitch"]
+        return "PocketRadix — a CS undergrad part-time research project."
+
+
+def set_project_pitch(pitch: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_profile (id, project_pitch, updated_at)
+            VALUES (1, %s, NOW())
+            ON CONFLICT (id) DO UPDATE SET project_pitch = EXCLUDED.project_pitch, updated_at = NOW();
+            """,
+            (pitch.strip()[:600],),
+        )
+        conn.commit()
+
+
+def upsert_outreach_lead(lead: dict[str, Any]) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO outreach_leads (
+                handle, user_id, display_name, company_or_role, reason,
+                source_tweet_url, draft_message, priority_score, status, updated_at
+            ) VALUES (
+                %(handle)s, %(user_id)s, %(display_name)s, %(company_or_role)s, %(reason)s,
+                %(source_tweet_url)s, %(draft_message)s, %(priority_score)s, 'pending', NOW()
+            )
+            ON CONFLICT (handle) DO UPDATE SET
+                user_id = COALESCE(EXCLUDED.user_id, outreach_leads.user_id),
+                reason = EXCLUDED.reason,
+                source_tweet_url = COALESCE(EXCLUDED.source_tweet_url, outreach_leads.source_tweet_url),
+                draft_message = EXCLUDED.draft_message,
+                priority_score = GREATEST(outreach_leads.priority_score, EXCLUDED.priority_score),
+                updated_at = NOW();
+            """,
+            lead,
+        )
+        conn.commit()
+
+
+def list_outreach_leads(limit: int = 3, offset: int = 0) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        return conn.execute(
+            """
+            SELECT * FROM outreach_leads
+            WHERE status = 'pending'
+            ORDER BY priority_score DESC, updated_at DESC
+            LIMIT %s OFFSET %s;
+            """,
+            (limit, offset),
+        ).fetchall()
+
+
+def set_outreach_status(handle: str, status: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            UPDATE outreach_leads
+            SET status = %s, updated_at = NOW()
+            WHERE handle = %s
+            RETURNING handle, company_or_role, status;
+            """,
+            (status, handle),
+        ).fetchone()
+        conn.commit()
+        return row
+
+
+def add_watchlist_handle(handle: str) -> str:
+    clean = handle.strip().lstrip("@").lower()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO watchlist_accounts (handle) VALUES (%s) ON CONFLICT DO NOTHING",
+            (clean,),
+        )
+        conn.commit()
+    return clean
+
+
+def list_watchlist_handles() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        return conn.execute("SELECT handle, last_tweet_id FROM watchlist_accounts ORDER BY added_at DESC").fetchall()
+
+
+def update_watchlist_cursor(handle: str, last_tweet_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE watchlist_accounts SET last_tweet_id = %s WHERE handle = %s",
+            (last_tweet_id, handle),
+        )
+        conn.commit()
+
+
 def search_bookmarks(
     query: str,
     query_embedding: list[float] | None = None,
@@ -522,6 +620,7 @@ def get_stats() -> dict[str, int]:
                 COUNT(*) FILTER (WHERE source = 'agent_vpn') AS agent_vpn,
                 COUNT(*) FILTER (WHERE source = 'agent_hw') AS agent_hw,
                 COUNT(*) FILTER (WHERE source = 'agent_learn') AS agent_learn,
+                COUNT(*) FILTER (WHERE source = 'agent_grants') AS agent_grants,
                 COUNT(*) FILTER (WHERE is_freebie) AS freebies,
                 COUNT(*) FILTER (WHERE is_freebie AND status = 'todo' AND live_status <> 'expired') AS pending,
                 COUNT(*) FILTER (WHERE is_freebie AND status = 'done') AS completed,
