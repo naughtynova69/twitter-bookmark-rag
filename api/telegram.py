@@ -26,6 +26,7 @@ import orchestrator
 import profile_engine
 import search_engine
 import self_architect
+import voice_engine
 from config import settings
 
 TG_API = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}"
@@ -502,15 +503,18 @@ def _send_my_bookmarks_hub(chat_id: int | str, offset: int = 0) -> None:
     _send(chat_id, "<i>My Bookmarks Navigation</i>", reply_markup={"inline_keyboard": [nav_row]})
 
 
-def _run_ai_search(chat_id: int | str, query: str, only_bookmarks: bool = False) -> None:
+def _run_ai_search(chat_id: int | str, query: str, only_bookmarks: bool = False, speak: bool = False) -> None:
     answer, _ = search_engine.ai_prompt_search(query, only_bookmarks=only_bookmarks)
     prefix = "🔖 <b>My Bookmarks Search</b>\n\n" if only_bookmarks else ""
+    full_html = prefix + _format_llm_html(answer)
     _send(
         chat_id,
-        prefix + _format_llm_html(answer),
+        full_html,
         parse_mode="HTML",
         reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}, {"text": "🔖 My Bookmarks", "callback_data": "nav:bookmarks:0"}]]},
     )
+    if speak:
+        voice_engine.send_jarvis_audio(chat_id, full_html)
 
 
 def _run_db_search(chat_id: int | str, query: str) -> None:
@@ -530,7 +534,7 @@ def _run_db_search(chat_id: int | str, query: str) -> None:
         _send(chat_id, card_text, reply_markup=card_kb)
 
 
-def _run_web_search(chat_id: int | str, query: str) -> None:
+def _run_web_search(chat_id: int | str, query: str, speak: bool = False) -> None:
     res = asyncio.run(search_engine.google_style_search(query, limit=8, save_to_rag=True))
     briefing = res.get("briefing") or ""
     engine = res.get("engine") or "3-Agent Live Swarm"
@@ -540,12 +544,15 @@ def _run_web_search(chat_id: int | str, query: str) -> None:
         return
     saved_note = f" · 💾 Saved {saved} new discoveries to your RAG" if saved else ""
     header = f"<i>🛰 {_esc(engine)}{saved_note}</i>\n\n"
+    full_html = header + _format_llm_html(briefing)
     _send(
         chat_id,
-        header + _format_llm_html(briefing),
+        full_html,
         parse_mode="HTML",
         reply_markup={"inline_keyboard": [[{"text": "🔎 Switch Search Mode", "callback_data": "nav:search:0"}, {"text": "🔖 My Bookmarks", "callback_data": "nav:bookmarks:0"}]]},
     )
+    if speak:
+        voice_engine.send_jarvis_audio(chat_id, briefing)
 
 
 def handle_update(update: dict[str, Any]) -> None:
@@ -661,10 +668,42 @@ def handle_update(update: dict[str, Any]) -> None:
         return
 
     msg = update.get("message") or update.get("edited_message")
-    if not msg or not msg.get("text"):
+    if not msg:
         return
 
     chat_id = msg["chat"]["id"]
+
+    # Handle incoming Telegram voice notes (2-way Jarvis Voice!)
+    voice_obj = msg.get("voice") or msg.get("audio")
+    if voice_obj and not msg.get("text"):
+        if not _is_authorized(chat_id):
+            return
+        try:
+            heard = voice_engine.transcribe_telegram_voice(voice_obj["file_id"])
+            if not heard:
+                _send(chat_id, "My apologies, Sir — I couldn't make out that voice note.")
+                return
+            _send(chat_id, f"🎤 <i>Heard:</i> {_esc(heard)}")
+            low = heard.lower()
+            if any(k in low for k in ("search the web", "on the web", "online", "internet")):
+                _run_web_search(chat_id, heard, speak=True)
+            elif "bookmark" in low:
+                _run_ai_search(chat_id, heard, only_bookmarks=True, speak=True)
+            else:
+                mode = db.get_search_mode()
+                if mode == "web":
+                    _run_web_search(chat_id, heard, speak=True)
+                elif mode == "bm":
+                    _run_ai_search(chat_id, heard, only_bookmarks=True, speak=True)
+                else:
+                    _run_ai_search(chat_id, heard, only_bookmarks=False, speak=True)
+        except Exception as exc:
+            _send(chat_id, f"⚠️ Voice processing failed, Sir: <code>{_esc(str(exc)[:180])}</code>")
+        return
+
+    if not msg.get("text"):
+        return
+
     text = msg["text"].strip()
 
     if text.startswith("/start") or text.startswith("/menu") or text == "🏠 Menu":
@@ -779,6 +818,12 @@ def handle_update(update: dict[str, Any]) -> None:
                 _run_ai_search(chat_id, q, only_bookmarks=True)
             else:
                 _run_ai_search(chat_id, q, only_bookmarks=False)
+    elif text.startswith("/speak"):
+        q = text[len("/speak") :].strip()
+        if not q:
+            _send(chat_id, "Usage: <code>/speak what free GPU credits should I claim first?</code> (or just send a voice note!)")
+        else:
+            _run_ai_search(chat_id, q, only_bookmarks=False, speak=True)
     elif text.startswith("/ask"):
         q = text[len("/ask") :].strip()
         if not q:
