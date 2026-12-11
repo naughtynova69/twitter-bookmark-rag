@@ -31,6 +31,12 @@ class Settings:
     REQUESTY_VISION_MODEL: str = os.getenv("REQUESTY_VISION_MODEL", "google/gemma-4-31b-it").strip()
     REQUESTY_DAILY_CAP: int = int(os.getenv("REQUESTY_DAILY_CAP", "180"))
     REQUESTY_CRON_CAP: int = int(os.getenv("REQUESTY_CRON_CAP", "145"))
+
+    # NVIDIA NIM ($0 developer prototyping pool, OpenAI-compatible)
+    NVIDIA_NIM_BASE_URL: str = os.getenv("NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
+    NVIDIA_NIM_API_KEY: str = os.getenv("NVIDIA_NIM_API_KEY", "").strip()
+    NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b").strip()
+    NVIDIA_NIM_FAST_MODEL: str = os.getenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
     BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "10"))
 
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()

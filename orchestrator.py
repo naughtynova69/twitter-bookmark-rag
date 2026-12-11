@@ -17,6 +17,7 @@ logger = logging.getLogger("orchestrator")
 
 _cf_client: OpenAI | None = None
 _req_client: OpenAI | None = None
+_nim_client: OpenAI | None = None
 _http_pool: httpx.Client | None = None
 
 
@@ -59,6 +60,21 @@ def _get_requesty_client() -> OpenAI | None:
             http_client=_get_http_pool(),
         )
     return _req_client
+
+
+def _get_nim_client() -> OpenAI | None:
+    global _nim_client
+    if not settings.NVIDIA_NIM_API_KEY:
+        return None
+    if _nim_client is None:
+        _nim_client = OpenAI(
+            base_url=settings.NVIDIA_NIM_BASE_URL,
+            api_key=settings.NVIDIA_NIM_API_KEY,
+            timeout=45.0,
+            max_retries=1,
+            http_client=_get_http_pool(),
+        )
+    return _nim_client
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +215,34 @@ def chief_orchestrate(
                 jarvis_fast.record_api_call("requesty", model, latency_ms=ms, saved_chars=saved_chars)
                 return content, f"requesty:{model} ({used + 1}/{settings.REQUESTY_DAILY_CAP} today)"
         except Exception as exc:
-            logger.warning("Requesty (%s) fallback to Groq 120B: %s", model, exc)
+            logger.warning("Requesty (%s) fallback to NVIDIA NIM / Groq: %s", model, exc)
+
+    # Secondary Chief Orchestrator: NVIDIA NIM (integrate.api.nvidia.com/v1, $0 dev pool)
+    nim = _get_nim_client()
+    if nim is not None:
+        nim_model = settings.NVIDIA_NIM_FAST_MODEL if role == "lightning" else settings.NVIDIA_NIM_MODEL
+        t_nim = time.perf_counter()
+        try:
+            safe_max = max(max_tokens, 750)
+            kwargs = {
+                "model": nim_model,
+                "temperature": max(temperature, 0.05),
+                "max_tokens": safe_max,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
+            resp = nim.chat.completions.create(**kwargs)
+            content = (resp.choices[0].message.content or "").strip()
+            if content:
+                ms = int((time.perf_counter() - t_nim) * 1000)
+                jarvis_fast.record_api_call("nvidia_nim", nim_model, latency_ms=ms, saved_chars=saved_chars)
+                return content, f"nvidia_nim:{nim_model}"
+        except Exception as exc:
+            logger.warning("NVIDIA NIM (%s) fallback to Groq 120B: %s", nim_model, exc)
 
     t1 = time.perf_counter()
     text = ai_engine._chat(
@@ -297,6 +340,8 @@ def orchestrator_status() -> str:
         parts.append(
             f"Chief: Nemotron-3-Ultra 550B ({tel['requesty_used']}/{tel['requesty_cap']} today)"
         )
+    if settings.NVIDIA_NIM_API_KEY:
+        parts.append(f"NIM Backup ({tel.get('nim_calls', 0)} today)")
     if settings.CLOUDFLARE_ACCOUNT_ID and settings.CLOUDFLARE_API_TOKEN:
         parts.append("Workers: CF 8B + bge-small")
     parts.append("Live LPU: Groq 120B/20B")

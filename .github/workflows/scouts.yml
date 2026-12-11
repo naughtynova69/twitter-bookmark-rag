@@ -52,6 +52,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           REQUESTY_API_KEY: ${{ secrets.REQUESTY_API_KEY }}
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
           COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
           SCOUT_COOKIES_JSON: ${{ secrets.SCOUT_COOKIES_JSON }}
           VERIFY_OFFER_PAGES: 'true'

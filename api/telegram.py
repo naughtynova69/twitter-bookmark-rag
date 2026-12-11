@@ -437,7 +437,7 @@ def _send_stats(chat_id: int | str) -> None:
         f"• <b>Pending freebies:</b> {s['pending']} (🟢 Live: {s['verified_active']} | 🔴 Expired: {s['expired']})\n"
         f"• <b>Knowledge Graph:</b> {s['kg_entities']} entities, {s['kg_edges']} edges\n\n"
         f"⚡ <b>agy-fast Requesty &amp; Latency Guard (Today UTC):</b>\n"
-        f"• 🧠 Nemotron-3-Ultra Budget: <b>{tel['requesty_used']}/{tel['requesty_cap']}</b> (org limit 200/day)\n"
+        f"• 🧠 Nemotron-3-Ultra Budget: <b>{tel['requesty_used']}/{tel['requesty_cap']}</b> (org limit 200/day) · NIM: <b>{tel.get('nim_calls', 0)}</b>\n"
         f"• 🚀 Offloaded to Groq/CF: <b>{tel['groq_calls']}</b> Groq · <b>{tel['cf_calls']}</b> Cloudflare\n"
         f"• ⚡ Instant Cache Hits (0 API): <b>{tel['cache_hits']}</b> · Compressed: <b>{saved_kb:.1f} KB</b>\n"
         f"• ⏱ Avg Live Latency: <code>{_esc(lat_line)}</code>",
