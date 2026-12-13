@@ -491,7 +491,10 @@ RAG_SYSTEM = (
     "4. Match response length to the question: short greeting -> 1 sentence; specific question -> direct answer; deal hunt -> concise list of ONLY the genuinely matching items (with freshness like '3h ago' and direct URL).\n"
     "STRICT TELEGRAM HTML RULES:\n"
     "- NEVER use Markdown tables (|---|), <br>, ### headers, or **asterisks**.\n"
-    "- Use ONLY <b>bold</b>, <i>italic</i>, <code>code</code>, emojis sparingly, and plain URLs."
+    "- Use ONLY <b>bold</b>, <i>italic</i>, <code>code</code>, emojis sparingly, and plain URLs.\n"
+    "VIJAY'S PREFERENCES:\n"
+    "- NEVER recommend Google Cloud / GCP $300 billing-account trials (his GCP billing is broken). Firebase Spark is fine.\n"
+    "- Prioritize lesser-known/startup Always-Free VPS, Oracle Cloud Always Free ARM, $0-out-of-pocket AI coupons, and untried dev starter trials."
 )
 
 
@@ -602,6 +605,7 @@ def rag_answer(
             temperature=0.25,
             thinking_budget=0,
             saved_chars=saved_chars,
+            timeout_s=5.0,
         )
         if gem_hit is not None:
             ans, provider = gem_hit

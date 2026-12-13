@@ -136,7 +136,7 @@ def orchestrator_chat(
             }
             if json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
-            resp = cf.chat.completions.create(**kwargs)
+            resp = cf.chat.completions.create(**kwargs, timeout=3.5)
             content = (resp.choices[0].message.content or "").strip()
             if content:
                 ms = int((time.perf_counter() - t0) * 1000)
@@ -171,8 +171,9 @@ def gemini_chat(
     temperature: float = 0.25,
     thinking_budget: int = 0,
     saved_chars: int = 0,
+    timeout_s: float = 5.5,
 ) -> tuple[str, str] | None:
-    """Fast $0 Google AI Studio chat (gemini-3.5-flash ~2.0s, gemini-3.8-flash ~5.5s with tb=0)."""
+    """Fast $0 Google AI Studio chat with strict timeout so 503/hangs immediately fall back to Groq (<6s total!)."""
     if not settings.GEMINI_API_KEY:
         return None
     m = model or settings.GEMINI_MODEL
@@ -195,7 +196,7 @@ def gemini_chat(
             f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
             headers={"x-goog-api-key": settings.GEMINI_API_KEY},
             json=body,
-            timeout=20.0,
+            timeout=timeout_s,
         )
         r.raise_for_status()
         cands = r.json().get("candidates") or []
@@ -259,6 +260,7 @@ def chief_orchestrate(
             temperature=temperature,
             thinking_budget=0,
             saved_chars=saved_chars,
+            timeout_s=7.5 if interactive else 20.0,
         )
 
     def _try_nim() -> tuple[str, str] | None:

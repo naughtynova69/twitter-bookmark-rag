@@ -150,15 +150,22 @@ def ai_prompt_search(
     top_k = 12 if deep else 5
 
     def _collect(hours: int | None, min_w: int | None) -> list[dict[str, Any]]:
-        seen: dict[str, dict[str, Any]] = {}
-        queries = [question]
-        if expanded["keywords"] and expanded["keywords"].lower() != question.lower():
-            queries.append(expanded["keywords"])
-        for q_str in queries:
-            if not q_str:
-                continue
+        # Single fast Neon round-trip using expanded keywords (falls back to raw question if needed)
+        q_str = (expanded.get("keywords") or question or "").strip()
+        rows = db.search_bookmarks(
+            q_str,
+            q_vec,
+            limit=10 if deep else 6,
+            only_bookmarks=only_bookmarks,
+            since_hours=hours,
+            min_worthwhile=min_w,
+            exclude_bad_verdicts=True,
+            allow_unmatched_fallback=False,
+            kg_entities=expanded.get("entities") or [],
+        )
+        if not rows and q_str.lower() != question.lower():
             rows = db.search_bookmarks(
-                q_str,
+                question,
                 q_vec,
                 limit=10 if deep else 6,
                 only_bookmarks=only_bookmarks,
@@ -168,12 +175,8 @@ def ai_prompt_search(
                 allow_unmatched_fallback=False,
                 kg_entities=expanded.get("entities") or [],
             )
-            for row in rows:
-                tid = row["tweet_id"]
-                if tid not in seen or float(row.get("score") or 0) > float(seen[tid].get("score") or 0):
-                    seen[tid] = row
         return sorted(
-            seen.values(),
+            rows,
             key=lambda r: (
                 (1.0 + w_working) if r.get("reply_verdict") == "working" else 1.0,
                 float(r.get("score") or 0),
