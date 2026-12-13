@@ -193,7 +193,7 @@ def gemini_chat(
     try:
         r = _get_http_pool().post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
-            params={"key": settings.GEMINI_API_KEY},
+            headers={"x-goog-api-key": settings.GEMINI_API_KEY},
             json=body,
             timeout=20.0,
         )

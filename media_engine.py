@@ -42,7 +42,7 @@ def _gemini_multimodal(mime_type: str, data_bytes: bytes, prompt: str, max_token
     b64 = base64.b64encode(data_bytes).decode("ascii")
     r = httpx.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent",
-        params={"key": settings.GEMINI_API_KEY},
+        headers={"x-goog-api-key": settings.GEMINI_API_KEY},
         json={
             "contents": [
                 {
