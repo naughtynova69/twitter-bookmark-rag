@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -547,10 +548,12 @@ def search_bookmarks(
     min_worthwhile: int | None = None,
     exclude_bad_verdicts: bool = True,
     allow_unmatched_fallback: bool = True,
+    kg_entities: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Single-query 4-Signal Reciprocal Rank Fusion (RRF) Hybrid + Knowledge Graph Search
-    with time-decay recency boost, bait/patched exclusion, and strict `since_hours` + `min_worthwhile`.
+    Single-query 5-Signal Reciprocal Rank Fusion (RRF) Hybrid + 2-Hop Knowledge Graph Search
+    (FTS + pg_trgm + KG 1-hop + KG 2-hop co-occurrence bridge + pgvector <0.42)
+    with time-decay recency boost and bait/patched exclusion.
     """
     vec_str = format_vector(query_embedding)
     extra_parts = []
@@ -625,16 +628,44 @@ def search_bookmarks(
         ) {freebie_clause}
         LIMIT 30
     ),
-    kg AS (
-        SELECT e.tweet_id,
-               ROW_NUMBER() OVER (ORDER BY MAX(word_similarity(%(q)s, n.norm_name)) DESC, COUNT(*) DESC) AS r
+    kg_seed AS (
+        SELECT n.id
         FROM kg_entities n
-        JOIN kg_edges e ON e.entity_id = n.id
+        WHERE n.norm_name ILIKE %(like)s
+           OR word_similarity(%(q)s, n.norm_name) > 0.34
+           OR (CARDINALITY(%(kg_terms)s::text[]) > 0 AND n.norm_name = ANY(%(kg_terms)s::text[]))
+        LIMIT 15
+    ),
+    kg_hop1 AS (
+        SELECT e.tweet_id,
+               ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC) AS r
+        FROM kg_edges e
+        JOIN kg_seed s ON s.id = e.entity_id
         JOIN bookmarks b ON b.tweet_id = e.tweet_id
-        WHERE (n.norm_name ILIKE %(like)s OR word_similarity(%(q)s, n.norm_name) > 0.30)
-          {b_clause}
+        WHERE TRUE {b_clause}
         GROUP BY e.tweet_id
-        LIMIT 30
+        LIMIT 25
+    ),
+    kg_bridge_entities AS (
+        SELECT e2.entity_id
+        FROM kg_edges e2
+        JOIN kg_hop1 h1 ON h1.tweet_id = e2.tweet_id
+        WHERE e2.entity_id NOT IN (SELECT id FROM kg_seed)
+        GROUP BY e2.entity_id
+        HAVING COUNT(*) BETWEEN 1 AND 35
+        ORDER BY COUNT(*) DESC
+        LIMIT 10
+    ),
+    kg_hop2 AS (
+        SELECT e3.tweet_id,
+               ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC) AS r
+        FROM kg_edges e3
+        JOIN kg_bridge_entities be ON be.entity_id = e3.entity_id
+        JOIN bookmarks b ON b.tweet_id = e3.tweet_id
+        WHERE e3.tweet_id NOT IN (SELECT tweet_id FROM kg_hop1)
+          {b_clause}
+        GROUP BY e3.tweet_id
+        LIMIT 15
     ),{vec_cte}
     fused AS (
         SELECT tweet_id, SUM(score) AS rrf_score
@@ -643,7 +674,9 @@ def search_bookmarks(
             UNION ALL
             SELECT tweet_id, 0.9 / (60 + r) AS score FROM trgm
             UNION ALL
-            SELECT tweet_id, 1.3 / (60 + r) AS score FROM kg{vec_union}
+            SELECT tweet_id, 1.4 / (60 + r) AS score FROM kg_hop1
+            UNION ALL
+            SELECT tweet_id, 0.65 / (60 + r) AS score FROM kg_hop2{vec_union}
         ) signals
         GROUP BY tweet_id
     )
@@ -670,6 +703,7 @@ def search_bookmarks(
     ORDER BY score DESC, COALESCE(b.created_at, b.bookmarked_at) DESC
     LIMIT %(limit)s;
     """
+    kg_terms = [re.sub(r"\s+", " ", e.strip().lower()) for e in (kg_entities or []) if e and e.strip()][:6]
     params = {
         "q": query,
         "like": f"%{query}%",
@@ -677,6 +711,7 @@ def search_bookmarks(
         "limit": limit,
         "since_hours": since_hours,
         "min_worthwhile": min_worthwhile,
+        "kg_terms": kg_terms,
     }
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
