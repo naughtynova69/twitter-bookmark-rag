@@ -159,8 +159,59 @@ def orchestrator_chat(
 
 
 # ---------------------------------------------------------------------------
-# TIER 2b & TIER 3: Requesty Chief Orchestrator (Nemotron-3-Ultra 550B 1M ctx)
-#                   & Long-Context Specialist (Nemotron-3.5-Lightning 30B 1M)
+# TIER 2/3 (Google AI Studio — $0, 1M ctx, 2.0s Gemini 3.5 / 5.5s Gemini 3.8)
+# ---------------------------------------------------------------------------
+def gemini_chat(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    model: str | None = None,
+    json_mode: bool = False,
+    max_tokens: int = 1100,
+    temperature: float = 0.25,
+    thinking_budget: int = 0,
+    saved_chars: int = 0,
+) -> tuple[str, str] | None:
+    """Fast $0 Google AI Studio chat (gemini-3.5-flash ~2.0s, gemini-3.8-flash ~5.5s with tb=0)."""
+    if not settings.GEMINI_API_KEY:
+        return None
+    m = model or settings.GEMINI_MODEL
+    t0 = time.perf_counter()
+    gen_cfg: dict[str, Any] = {
+        "temperature": max(temperature, 0.05),
+        "maxOutputTokens": max_tokens,
+    }
+    if "lite" not in m.lower():
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+    body: dict[str, Any] = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": gen_cfg,
+    }
+    try:
+        r = _get_http_pool().post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+            params={"key": settings.GEMINI_API_KEY},
+            json=body,
+            timeout=20.0,
+        )
+        r.raise_for_status()
+        cands = r.json().get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought")).strip()
+        if text:
+            ms = int((time.perf_counter() - t0) * 1000)
+            jarvis_fast.record_api_call("gemini", m, latency_ms=ms, saved_chars=saved_chars)
+            return text, f"gemini:{m}"
+    except Exception as exc:
+        logger.warning("Gemini (%s) fallback: %s", m, exc)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# TIER 2b & TIER 3: Chief Orchestrator (Gemini 3.8 Flash / Nemotron-3-Ultra)
 # ---------------------------------------------------------------------------
 def chief_orchestrate(
     system_prompt: str,
@@ -176,13 +227,15 @@ def chief_orchestrate(
     """
     Budget-guarded Chief Orchestrator:
     - interactive=True  (live Telegram /deep on Vercel):
-        1) NVIDIA NIM (2.7s — avoids Vercel timeout!)
-        2) Requesty (daily 180/200 cap)
-        3) Groq 120B LPU
+        1) Google AI Studio gemini-3.8-flash (5.5s, 1M ctx, frontier quality!)
+        2) NVIDIA NIM nemotron-3-ultra-550b (2.7s)
+        3) Requesty nemotron-3-ultra-550b (daily 180/200 cap)
+        4) Groq qwen3.8-27b / gpt-oss-120b
     - interactive=False (background GitHub Actions crons):
-        1) Requesty (uses resetting 200/day pool, preserves NIM pool!)
-        2) NVIDIA NIM
-        3) Groq 120B LPU
+        1) Requesty nemotron-3-ultra-550b (resetting 200/day pool!)
+        2) Google AI Studio gemini-3.8-flash
+        3) NVIDIA NIM nemotron-3-ultra-550b
+        4) Groq qwen3.8-27b / gpt-oss-120b
     """
     req = _get_requesty_client()
     nim = _get_nim_client()
@@ -193,7 +246,20 @@ def chief_orchestrate(
     )
     req_model = settings.REQUESTY_LIGHTNING_MODEL if role == "lightning" else settings.REQUESTY_ORCHESTRATOR_MODEL
     nim_model = settings.NVIDIA_NIM_FAST_MODEL if role == "lightning" else settings.NVIDIA_NIM_MODEL
+    gem_model = settings.GEMINI_MODEL if role == "lightning" else settings.GEMINI_CHIEF_MODEL
     safe_max = max(max_tokens, 750)
+
+    def _try_gemini() -> tuple[str, str] | None:
+        return gemini_chat(
+            system_prompt,
+            user_prompt,
+            model=gem_model,
+            json_mode=json_mode,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            thinking_budget=0,
+            saved_chars=saved_chars,
+        )
 
     def _try_nim() -> tuple[str, str] | None:
         if nim is None:
@@ -247,7 +313,7 @@ def chief_orchestrate(
             logger.warning("Requesty (%s) fallback: %s", req_model, exc)
         return None
 
-    order = (_try_nim, _try_requesty) if interactive else (_try_requesty, _try_nim)
+    order = (_try_gemini, _try_nim, _try_requesty) if interactive else (_try_requesty, _try_gemini, _try_nim)
     for fn in order:
         hit = fn()
         if hit is not None:
@@ -345,13 +411,13 @@ def generate_fleet_directive(force: bool = False) -> dict[str, Any]:
 def orchestrator_status() -> str:
     tel = jarvis_fast.get_fleet_telemetry()
     parts: list[str] = []
+    if settings.GEMINI_API_KEY:
+        parts.append(f"Live/Chief: Gemini 3.8 & 3.5 Flash ({tel.get('gemini_calls', 0)} today)")
     if settings.REQUESTY_API_KEY:
         parts.append(
-            f"Chief: Nemotron-3-Ultra 550B ({tel['requesty_used']}/{tel['requesty_cap']} today)"
+            f"Cron Chief: Nemotron-3-Ultra ({tel['requesty_used']}/{tel['requesty_cap']})"
         )
     if settings.NVIDIA_NIM_API_KEY:
-        parts.append(f"NIM Backup ({tel.get('nim_calls', 0)} today)")
-    if settings.CLOUDFLARE_ACCOUNT_ID and settings.CLOUDFLARE_API_TOKEN:
-        parts.append("Workers: CF 8B + bge-small")
-    parts.append("Live LPU: Groq 120B/20B")
+        parts.append(f"NIM ({tel.get('nim_calls', 0)})")
+    parts.append("Batch: Groq Qwen 3.8 27B + CF 8B")
     return " · ".join(parts)

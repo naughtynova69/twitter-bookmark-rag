@@ -32,11 +32,12 @@ jobs:
           LLM_BASE_URL: https://api.groq.com/openai/v1
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: openai/gpt-oss-120b
-          LLM_FAST_MODEL: openai/gpt-oss-20b
+          LLM_FAST_MODEL: qwen/qwen3.8-27b
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           REQUESTY_API_KEY: ${{ secrets.REQUESTY_API_KEY }}
           NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python self_architect.py

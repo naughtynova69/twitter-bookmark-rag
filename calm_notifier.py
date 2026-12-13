@@ -252,22 +252,22 @@ def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
     if not by_domain:
         lines.append("All quiet overnight, Sir — your 6 cloud agents kept scanning and blocked low-signal noise, with no new high-priority deals since midnight.")
     else:
-        # Fast 2s Groq 120B Executive Morning Brief (never times out on Vercel serverless!)
+        # Fast 2s Gemini 3.5 Flash Executive Morning Brief -> Groq fallback (never times out on Vercel!)
         try:
             import ai_engine
             import jarvis_fast
+            import orchestrator
 
             flat_overnight = [it for grp in by_domain.values() for it in grp]
             flat_overnight.sort(key=lambda x: x["_deal_rank"], reverse=True)
             packed, comp_stats = jarvis_fast.compress_items_for_llm(flat_overnight, max_items=15, text_budget=140, include_comments=False)
-            brief = ai_engine._chat(
+            sys_p = (
                 "You are JARVIS giving Vijay a 2-sentence morning executive summary of overnight verified SWE/AI/VPS/Grants deals. "
-                "Plain Telegram HTML only (<b>/<i>, no markdown tables). Highlight the #1 highest-quality/urgent item to claim first.",
-                f"Overnight compressed finds ({comp_stats['items']} items):\n{packed}",
-                tier="smart",
-                temperature=0.2,
-                max_tokens=260,
+                "Plain Telegram HTML only (<b>/<i>, no markdown tables). Highlight the #1 highest-quality/urgent item to claim first."
             )
+            usr_p = f"Overnight compressed finds ({comp_stats['items']} items):\n{packed}"
+            gem = orchestrator.gemini_chat(sys_p, usr_p, max_tokens=260, temperature=0.2, thinking_budget=0)
+            brief = gem[0] if gem else ai_engine._chat(sys_p, usr_p, tier="smart", temperature=0.2, max_tokens=260)
             if brief:
                 lines.append(f"🧠 <b>Jarvis Morning Brief:</b> {brief.strip()}\n")
         except Exception:

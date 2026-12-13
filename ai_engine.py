@@ -16,9 +16,9 @@ logger = logging.getLogger("ai-engine")
 _client: OpenAI | None = None
 _embedder: Any = None
 
-# Active 2026 Groq models (automatic 429 / quota resilience)
-FAST_FALLBACKS = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b")
-SMART_FALLBACKS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+# Active 2026 Groq models (Qwen 3.8 27B primary for sharper judgment + automatic 429 resilience)
+FAST_FALLBACKS = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b")
+SMART_FALLBACKS = ("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b")
 
 
 def get_llm_client() -> OpenAI:
@@ -538,11 +538,11 @@ def rag_answer(
     )
 
     # 3. Tiered Model Routing:
-    #    - deep=True  -> Requesty Nemotron-3-Ultra 550B Chief Orchestrator (1 packed call, budget-guarded)
-    #    - deep=False -> Groq openai/gpt-oss-120b LPU (blazing sub-2s live latency, 0 Requesty calls!)
-    if deep:
-        import orchestrator
+    #    - deep=True  -> Gemini 3.8 Flash (5.5s, 1M ctx) -> NIM Nemotron-3-Ultra -> Requesty -> Groq
+    #    - deep=False -> Gemini 3.5 Flash (2.0s, 1M ctx) -> Groq Qwen 3.8 27B / gpt-oss-120b
+    import orchestrator
 
+    if deep:
         ans, provider = orchestrator.chief_orchestrate(
             RAG_SYSTEM,
             prompt,
@@ -554,21 +554,34 @@ def rag_answer(
             saved_chars=saved_chars,
         )
     else:
-        t0 = time.perf_counter()
-        ans = _chat(
+        gem_hit = orchestrator.gemini_chat(
             RAG_SYSTEM,
             prompt,
-            tier="smart",
-            temperature=0.25,
+            model=settings.GEMINI_MODEL,
+            json_mode=False,
             max_tokens=1100,
-        )
-        provider = f"groq:{settings.LLM_MODEL}"
-        jarvis_fast.record_api_call(
-            "groq",
-            settings.LLM_MODEL,
-            latency_ms=int((time.perf_counter() - t0) * 1000),
+            temperature=0.25,
+            thinking_budget=0,
             saved_chars=saved_chars,
         )
+        if gem_hit is not None:
+            ans, provider = gem_hit
+        else:
+            t0 = time.perf_counter()
+            ans = _chat(
+                RAG_SYSTEM,
+                prompt,
+                tier="smart",
+                temperature=0.25,
+                max_tokens=1100,
+            )
+            provider = f"groq:{settings.LLM_MODEL}"
+            jarvis_fast.record_api_call(
+                "groq",
+                settings.LLM_MODEL,
+                latency_ms=int((time.perf_counter() - t0) * 1000),
+                saved_chars=saved_chars,
+            )
 
     ttl = 15 if any(k in question.lower() for k in ("latest", "today", "24h", "fresh")) else 60
     jarvis_fast.cache_set(cache_scope, cache_key_payload, ans, provider, ttl_minutes=ttl)

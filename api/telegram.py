@@ -531,7 +531,7 @@ def _run_ai_search(
 ) -> None:
     answer, _ = search_engine.ai_prompt_search(query, only_bookmarks=only_bookmarks, deep=deep)
     if deep:
-        prefix = "🧠 <b>Chief Orchestrator Deep Synthesis (Nemotron-3-Ultra 550B)</b>\n\n"
+        prefix = "🧠 <b>Chief Orchestrator Deep Synthesis (Gemini 3.8 Flash)</b>\n\n"
     elif only_bookmarks:
         prefix = "🔖 <b>My Bookmarks Search</b>\n\n"
     else:

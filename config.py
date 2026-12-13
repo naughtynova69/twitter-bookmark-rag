@@ -13,7 +13,7 @@ class Settings:
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").strip()
     LLM_API_KEY: str = os.getenv("LLM_API_KEY", "").strip()
     LLM_MODEL: str = os.getenv("LLM_MODEL", "openai/gpt-oss-120b").strip()
-    LLM_FAST_MODEL: str = os.getenv("LLM_FAST_MODEL", "openai/gpt-oss-20b").strip()
+    LLM_FAST_MODEL: str = os.getenv("LLM_FAST_MODEL", "qwen/qwen3.8-27b").strip()
     CLOUDFLARE_ACCOUNT_ID: str = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
     CLOUDFLARE_API_TOKEN: str = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
     CLOUDFLARE_MODEL: str = os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct-fast").strip()
@@ -38,9 +38,10 @@ class Settings:
     NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b").strip()
     NVIDIA_NIM_FAST_MODEL: str = os.getenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b").strip()
 
-    # Google AI Studio ($0 no-billing multimodal: native images, PDFs with charts, audio/video)
+    # Google AI Studio ($0 no-billing: frontier Gemini 3.8/3.5 Flash + native multimodal)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
+    GEMINI_CHIEF_MODEL: str = os.getenv("GEMINI_CHIEF_MODEL", "gemini-3.8-flash").strip()
     BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "10"))
 
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
