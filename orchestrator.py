@@ -175,56 +175,32 @@ def chief_orchestrate(
 ) -> tuple[str, str]:
     """
     Budget-guarded Chief Orchestrator:
-    - role='ultra'     -> nvidia/nemotron-3-ultra-550b-a55b (550B MoE, 1M ctx)
-    - role='lightning' -> nvidia/nemotron-3.5-lightning-30b-a3b (30B MoE, 1M ctx, faster)
-    NEVER exceeds Requesty's 200 req/day org cap (cron cap=145, interactive cap=180).
-    Seamlessly falls back to Groq openai/gpt-oss-120b if cap reached or unavailable.
+    - interactive=True  (live Telegram /deep on Vercel):
+        1) NVIDIA NIM (2.7s — avoids Vercel timeout!)
+        2) Requesty (daily 180/200 cap)
+        3) Groq 120B LPU
+    - interactive=False (background GitHub Actions crons):
+        1) Requesty (uses resetting 200/day pool, preserves NIM pool!)
+        2) NVIDIA NIM
+        3) Groq 120B LPU
     """
     req = _get_requesty_client()
+    nim = _get_nim_client()
     allowed, used = jarvis_fast.can_use_requesty(
         interactive=interactive,
         hard_cap=settings.REQUESTY_DAILY_CAP,
         cron_cap=settings.REQUESTY_CRON_CAP,
     )
-    model = (
-        settings.REQUESTY_LIGHTNING_MODEL
-        if role == "lightning"
-        else settings.REQUESTY_ORCHESTRATOR_MODEL
-    )
+    req_model = settings.REQUESTY_LIGHTNING_MODEL if role == "lightning" else settings.REQUESTY_ORCHESTRATOR_MODEL
+    nim_model = settings.NVIDIA_NIM_FAST_MODEL if role == "lightning" else settings.NVIDIA_NIM_MODEL
+    safe_max = max(max_tokens, 750)
 
-    if req is not None and allowed:
-        t0 = time.perf_counter()
-        try:
-            # Reasoning models on Requesty need >=600 max_tokens to finish thinking + output
-            safe_max = max(max_tokens, 750)
-            kwargs: dict[str, Any] = {
-                "model": model,
-                "temperature": max(temperature, 0.05),
-                "max_tokens": safe_max,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            }
-            if json_mode:
-                kwargs["response_format"] = {"type": "json_object"}
-            resp = req.chat.completions.create(**kwargs)
-            content = (resp.choices[0].message.content or "").strip()
-            if content:
-                ms = int((time.perf_counter() - t0) * 1000)
-                jarvis_fast.record_api_call("requesty", model, latency_ms=ms, saved_chars=saved_chars)
-                return content, f"requesty:{model} ({used + 1}/{settings.REQUESTY_DAILY_CAP} today)"
-        except Exception as exc:
-            logger.warning("Requesty (%s) fallback to NVIDIA NIM / Groq: %s", model, exc)
-
-    # Secondary Chief Orchestrator: NVIDIA NIM (integrate.api.nvidia.com/v1, $0 dev pool)
-    nim = _get_nim_client()
-    if nim is not None:
-        nim_model = settings.NVIDIA_NIM_FAST_MODEL if role == "lightning" else settings.NVIDIA_NIM_MODEL
+    def _try_nim() -> tuple[str, str] | None:
+        if nim is None:
+            return None
         t_nim = time.perf_counter()
         try:
-            safe_max = max(max_tokens, 750)
-            kwargs = {
+            kwargs: dict[str, Any] = {
                 "model": nim_model,
                 "temperature": max(temperature, 0.05),
                 "max_tokens": safe_max,
@@ -242,7 +218,40 @@ def chief_orchestrate(
                 jarvis_fast.record_api_call("nvidia_nim", nim_model, latency_ms=ms, saved_chars=saved_chars)
                 return content, f"nvidia_nim:{nim_model}"
         except Exception as exc:
-            logger.warning("NVIDIA NIM (%s) fallback to Groq 120B: %s", nim_model, exc)
+            logger.warning("NVIDIA NIM (%s) fallback: %s", nim_model, exc)
+        return None
+
+    def _try_requesty() -> tuple[str, str] | None:
+        if req is None or not allowed:
+            return None
+        t0 = time.perf_counter()
+        try:
+            kwargs: dict[str, Any] = {
+                "model": req_model,
+                "temperature": max(temperature, 0.05),
+                "max_tokens": safe_max,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
+            resp = req.chat.completions.create(**kwargs)
+            content = (resp.choices[0].message.content or "").strip()
+            if content:
+                ms = int((time.perf_counter() - t0) * 1000)
+                jarvis_fast.record_api_call("requesty", req_model, latency_ms=ms, saved_chars=saved_chars)
+                return content, f"requesty:{req_model} ({used + 1}/{settings.REQUESTY_DAILY_CAP} today)"
+        except Exception as exc:
+            logger.warning("Requesty (%s) fallback: %s", req_model, exc)
+        return None
+
+    order = (_try_nim, _try_requesty) if interactive else (_try_requesty, _try_nim)
+    for fn in order:
+        hit = fn()
+        if hit is not None:
+            return hit
 
     t1 = time.perf_counter()
     text = ai_engine._chat(
