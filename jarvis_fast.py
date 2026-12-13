@@ -220,6 +220,15 @@ def ensure_tables() -> None:
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+
+            CREATE TABLE IF NOT EXISTS chat_history (
+                id BIGSERIAL PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_chat_history_cid ON chat_history (chat_id, id DESC);
             """
         )
         conn.commit()
@@ -439,3 +448,47 @@ def save_directive(directive: dict[str, Any], provider: str, ttl_hours: int = 4)
             conn.commit()
     except Exception:
         pass
+
+
+def append_chat_turn(chat_id: int | str, role: str, content: str) -> None:
+    """Persist short-term Telegram conversation memory (keeps last 10 messages per chat)."""
+    if not content:
+        return
+    try:
+        ensure_tables()
+        cid = str(chat_id)
+        with db.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO chat_history (chat_id, role, content) VALUES (%s, %s, %s)",
+                (cid, role, content[:1400]),
+            )
+            conn.execute(
+                """
+                DELETE FROM chat_history
+                WHERE chat_id = %s AND id NOT IN (
+                    SELECT id FROM chat_history WHERE chat_id = %s ORDER BY id DESC LIMIT 10
+                )
+                """,
+                (cid, cid),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def get_recent_chat(chat_id: int | str, limit: int = 6) -> list[dict[str, str]]:
+    """Return recent chat turns (within last 2 hours) in chronological order."""
+    try:
+        ensure_tables()
+        with db.get_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT role, content FROM chat_history
+                WHERE chat_id = %s AND created_at >= NOW() - INTERVAL '2 hours'
+                ORDER BY id DESC LIMIT %s
+                """,
+                (str(chat_id), limit),
+            ).fetchall()
+        return [{"role": str(r["role"]), "content": str(r["content"])} for r in reversed(rows)]
+    except Exception:
+        return []

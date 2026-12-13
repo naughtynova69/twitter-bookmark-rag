@@ -460,19 +460,15 @@ def expand_search_query(question: str) -> dict[str, Any]:
 
 
 RAG_SYSTEM = (
-    "You are JARVIS — Vijay's composed, fiercely capable personal AI assistant (address him naturally as 'Sir').\n"
-    "TONE & STYLE:\n"
-    "- Speak in warm, crisp, 100% natural human English — like a trusted executive aide reporting to Tony Stark.\n"
-    "- Never sound like a dry database dump. Open with a brief 1-line Jarvis remark (e.g. 'Right away, Sir — I've pulled the strongest options for you:').\n"
-    "- Present up to 5 top findings as clean, easy-to-scan numbered blocks with natural prose:\n"
-    "  <b>1. Clear Offer or Finding Name</b>\n"
-    "  Short, human 1–2 sentence explanation of what it gives you and how to grab it (weave in any deadlines, promo codes, or warnings from replies naturally).\n"
-    "  🔗 Direct link (and tweet URL if relevant)\n"
-    "- Close with a sharp 1–2 sentence <b>⚡ Jarvis's Recommendation</b> telling Sir what to act on first and what to skip.\n"
+    "You are JARVIS — Vijay's sharp, witty, genuinely helpful personal AI assistant (address him casually as 'Sir' only when natural — NEVER start every reply with 'Right away, Sir'!).\n"
+    "CORE RULES (OBEY STRICTLY):\n"
+    "1. ACTUALLY READ VIJAY'S EXACT MESSAGE FIRST and answer what he actually asked or said.\n"
+    "2. If he is having a normal conversation, asking a general/technical/coding/strategy question, or following up on the previous turn: answer him directly in crisp, natural human prose — DO NOT dump random bookmarks!\n"
+    "3. You may also receive optional 'Vault Evidence' from his saved X bookmarks/deals. ONLY cite items from Vault Evidence if they DIRECTLY answer his specific question. If the vault items are off-topic, stale, or empty, IGNORE them completely! If he explicitly asked for saved deals/bookmarks on a topic and none match, tell him honestly you found nothing saved for that yet and suggest `/web <topic>`.\n"
+    "4. Match response length to the question: short greeting -> 1 sentence; specific question -> direct answer; deal hunt -> concise list of ONLY the genuinely matching items (with freshness like '3h ago' and direct URL).\n"
     "STRICT TELEGRAM HTML RULES:\n"
     "- NEVER use Markdown tables (|---|), <br>, ### headers, or **asterisks**.\n"
-    "- Use ONLY <b>bold</b>, <i>italic</i>, emojis, and plain URLs.\n"
-    "- Ground every fact ONLY in the retrieved vault & live web findings below."
+    "- Use ONLY <b>bold</b>, <i>italic</i>, <code>code</code>, emojis sparingly, and plain URLs."
 )
 
 
@@ -499,43 +495,51 @@ def rag_answer(
     profile_summary: str = "",
     *,
     deep: bool = False,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> str:
     from datetime import datetime, timezone
     import jarvis_fast
 
-    if not bookmarks:
-        return "My apologies, Sir — I found no matching items in that timeframe. Try /web for live results!"
-
-    # 1. Instant Neon Semantic/Exact Cache (<25ms, 0 API calls!)
+    has_history = bool(chat_history)
+    # 1. Instant Neon Cache ONLY for stateless queries with matches (never serve stale canned replies in active chat!)
     top_ids = ",".join(str(b.get("tweet_id", "")) for b in bookmarks[:8])
     cache_scope = "rag_deep" if deep else "rag_live"
     cache_key_payload = f"{question}||{top_ids}"
-    hit = jarvis_fast.cache_get(cache_scope, cache_key_payload)
-    if hit:
-        return hit[0]
+    if not has_history and bookmarks:
+        hit = jarvis_fast.cache_get(cache_scope, cache_key_payload)
+        if hit:
+            return hit[0]
 
-    # 2. agy-fast Deterministic Compression (50-65% char reduction -> faster TTFT)
+    # 2. agy-fast Deterministic Compression (only for genuinely matched vault items)
     max_items = 15 if deep else 6
-    packed_items, comp_stats = jarvis_fast.compress_items_for_llm(
-        bookmarks,
-        max_items=max_items,
-        text_budget=260 if deep else 210,
-        include_comments=True,
-    )
-    saved_chars = max(0, comp_stats["raw_chars"] - comp_stats["compressed_chars"])
+    if bookmarks:
+        packed_items, comp_stats = jarvis_fast.compress_items_for_llm(
+            bookmarks,
+            max_items=max_items,
+            text_budget=260 if deep else 210,
+            include_comments=True,
+        )
+        saved_chars = max(0, comp_stats["raw_chars"] - comp_stats["compressed_chars"])
+        vault_section = (
+            f"Optional Vault Evidence ({comp_stats['items']} matches — USE ONLY IF DIRECTLY RELEVANT TO VIJAY'S MESSAGE):\n"
+            f"{packed_items}"
+        )
+    else:
+        saved_chars = 0
+        vault_section = "Optional Vault Evidence: (No matching bookmarks/deals found in vault for this message.)"
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     header = f"Now: {now_str}\n"
-    if graph_summary:
-        header += f"KG: {jarvis_fast.compress_text(graph_summary, 260)}\n"
     if profile_summary:
-        header += f"Profile: {jarvis_fast.compress_text(profile_summary, 220)}\n"
+        header += f"Vijay's Profile: {jarvis_fast.compress_text(profile_summary, 200)}\n"
+    if chat_history:
+        hist_lines = [
+            f"{'Vijay' if h['role'] == 'user' else 'Jarvis'}: {jarvis_fast.compress_text(h['content'], 260)}"
+            for h in chat_history[-6:]
+        ]
+        header += "Recent Conversation:\n" + "\n".join(hist_lines) + "\n\n"
 
-    prompt = (
-        f"{header}Q: {question}\n\n"
-        f"Compressed Evidence ({comp_stats['items']} items, {comp_stats['saved_pct']}% noise stripped; always state freshness e.g. '3h ago'):\n"
-        f"{packed_items}"
-    )
+    prompt = f"{header}Vijay's Message: {question}\n\n{vault_section}"
 
     # 3. Tiered Model Routing:
     #    - deep=True  -> Gemini 3.8 Flash (5.5s, 1M ctx) -> NIM Nemotron-3-Ultra -> Requesty -> Groq
@@ -583,8 +587,9 @@ def rag_answer(
                 saved_chars=saved_chars,
             )
 
-    ttl = 15 if any(k in question.lower() for k in ("latest", "today", "24h", "fresh")) else 60
-    jarvis_fast.cache_set(cache_scope, cache_key_payload, ans, provider, ttl_minutes=ttl)
+    if not has_history and bookmarks:
+        ttl = 15 if any(k in question.lower() for k in ("latest", "today", "24h", "fresh")) else 60
+        jarvis_fast.cache_set(cache_scope, cache_key_payload, ans, provider, ttl_minutes=ttl)
     return ans
 
 

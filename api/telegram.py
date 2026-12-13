@@ -529,7 +529,14 @@ def _run_ai_search(
     speak: bool = False,
     deep: bool = False,
 ) -> None:
-    answer, _ = search_engine.ai_prompt_search(query, only_bookmarks=only_bookmarks, deep=deep)
+    import jarvis_fast
+
+    history = jarvis_fast.get_recent_chat(chat_id, limit=6)
+    answer, _ = search_engine.ai_prompt_search(
+        query, only_bookmarks=only_bookmarks, deep=deep, chat_history=history
+    )
+    jarvis_fast.append_chat_turn(chat_id, "user", query)
+    jarvis_fast.append_chat_turn(chat_id, "assistant", answer)
     if deep:
         prefix = "🧠 <b>Chief Orchestrator Deep Synthesis (Gemini 3.8 Flash)</b>\n\n"
     elif only_bookmarks:

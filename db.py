@@ -582,8 +582,10 @@ def search_bookmarks(
         SELECT tweet_id,
                ROW_NUMBER() OVER (ORDER BY embedding <=> %(vec)s::vector ASC) AS r
         FROM bookmarks
-        WHERE embedding IS NOT NULL {freebie_clause}
-        LIMIT 30
+        WHERE embedding IS NOT NULL
+          AND (embedding <=> %(vec)s::vector) < 0.42
+          {freebie_clause}
+        LIMIT 20
     ),"""
         if vec_str
         else ""
@@ -614,8 +616,8 @@ def search_bookmarks(
                ) AS r
         FROM bookmarks
         WHERE (
-            word_similarity(%(q)s, coalesce(offer_title, '')) > 0.25
-            OR word_similarity(%(q)s, text) > 0.25
+            word_similarity(%(q)s, coalesce(offer_title, '')) > 0.34
+            OR word_similarity(%(q)s, text) > 0.34
             OR text ILIKE %(like)s
             OR offer_title ILIKE %(like)s
             OR top_comments::text ILIKE %(like)s

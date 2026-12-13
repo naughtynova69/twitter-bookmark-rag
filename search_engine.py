@@ -86,25 +86,54 @@ def ai_prompt_search(
     only_bookmarks: bool = False,
     *,
     deep: bool = False,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """
-    Parallelized High-Speed Cascading 'Latest -> Top-Recent' Search:
+    Intent-Aware High-Speed Jarvis Assistant + Strict Vault Retrieval:
+      - NEVER dumps random unrelated bookmarks when nothing genuinely matches!
+      - Checks recent conversation history so follow-ups actually make sense.
       - Runs query expansion (CF 8B), 384-dim pgvector embedding (CF bge-small),
-        Graphify summary, and User Profile concurrently (~250ms total instead of ~1.5s!).
-      - Applies Nemotron-3-Ultra's cached RAG sort weights (0 extra API calls).
-      - deep=False -> Groq 120B LPU (~1s live) + Neon cache (~25ms repeat).
-      - deep=True  -> Requesty Nemotron-3-Ultra 550B Chief Orchestrator (15 packed items).
+        and User Profile concurrently.
+      - deep=False -> Gemini 3.5 Flash (2.0s, 1M ctx) -> Groq Qwen 3.8 27B fallback.
+      - deep=True  -> Gemini 3.8 Flash (5.5s, 1M ctx) -> NIM Nemotron-3-Ultra -> Requesty.
     """
     from concurrent.futures import ThreadPoolExecutor
     import jarvis_fast
 
-    # Tier-0 Ultra-Fast Pre-Retrieval Cache (<150ms, 0 embed/DB/LLM calls!)
+    has_history = bool(chat_history)
+    # Tier-0 Ultra-Fast Pre-Retrieval Cache ONLY for stateless non-conversational queries
     fast_scope = f"prompt_{'deep' if deep else 'live'}_{'bm' if only_bookmarks else 'all'}"
-    fast_hit = jarvis_fast.cache_get(fast_scope, question)
-    if fast_hit:
-        return fast_hit[0], []
+    if not has_history:
+        fast_hit = jarvis_fast.cache_get(fast_scope, question)
+        if fast_hit:
+            return fast_hit[0], []
+
+    # Fast conversational check: greetings / short chat / pure meta questions skip vault search completely!
+    q_low = (question or "").strip().lower()
+    _VAULT_HINTS = (
+        "bookmark", "deal", "freebie", "free", "vps", "server", "credit", "grant", "hackathon",
+        "promo", "coupon", "vpn", "api", "tool", "repo", "tweet", "latest", "today", "24h",
+        "saved", "vault", "oracle", "gemini", "groq", "gpu", "cloud", "course", "hardware", "iot",
+    )
+    skip_vault = (
+        not only_bookmarks
+        and not deep
+        and len(q_low.split()) <= 6
+        and not any(h in q_low for h in _VAULT_HINTS)
+    )
 
     since_hours = _detect_since_hours(question)
+    if skip_vault:
+        p_sum = db.get_user_profile_summary()
+        answer = ai_engine.rag_answer(
+            question,
+            [],
+            profile_summary=p_sum,
+            deep=False,
+            chat_history=chat_history,
+        )
+        return answer, []
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_exp = pool.submit(ai_engine.expand_search_query, question)
         f_vec = pool.submit(ai_engine.embed_text, question)
@@ -120,7 +149,7 @@ def ai_prompt_search(
     w_working = float(weights.get("working_bonus", 0.10))
     top_k = 12 if deep else 5
 
-    def _collect(hours: int | None, min_w: int | None, strict_match: bool) -> list[dict[str, Any]]:
+    def _collect(hours: int | None, min_w: int | None) -> list[dict[str, Any]]:
         seen: dict[str, dict[str, Any]] = {}
         queries = [question]
         if expanded["keywords"] and expanded["keywords"].lower() != question.lower():
@@ -136,7 +165,7 @@ def ai_prompt_search(
                 since_hours=hours,
                 min_worthwhile=min_w,
                 exclude_bad_verdicts=True,
-                allow_unmatched_fallback=not strict_match,
+                allow_unmatched_fallback=False,
             )
             for row in rows:
                 tid = row["tweet_id"]
@@ -154,25 +183,22 @@ def ai_prompt_search(
 
     window_note = ""
     if since_hours == 24:
-        fresh_24h = _collect(hours=24, min_w=7, strict_match=True)
+        fresh_24h = _collect(hours=24, min_w=7)
         if len(fresh_24h) >= 3:
             matches = fresh_24h
             window_note = " (Strictly verified worthwhile items from the last 24 hours; bait & patched excluded)"
         else:
-            top_recent = _collect(hours=168, min_w=7, strict_match=True)
+            top_recent = _collect(hours=168, min_w=7)
             merged: dict[str, dict[str, Any]] = {m["tweet_id"]: m for m in fresh_24h}
             for m in top_recent:
                 if m["tweet_id"] not in merged:
                     merged[m["tweet_id"]] = m
             matches = list(merged.values())[:top_k]
-            if not matches:
-                matches = _collect(hours=None, min_w=7, strict_match=False)
             window_note = (
-                f" (Found {len(fresh_24h)} worthwhile on-topic item(s) in the last 24h; "
-                f"supplemented with Top-Recent verified matches ranked by freshness)"
+                f" (Found {len(fresh_24h)} match(es) in last 24h, {len(matches)} total in last 7 days)"
             )
     else:
-        matches = _collect(hours=since_hours, min_w=None, strict_match=False)
+        matches = _collect(hours=since_hours, min_w=None)
 
     scope_note = " (Searching ONLY Vijay's own X bookmarks)" if only_bookmarks else ""
     answer = ai_engine.rag_answer(
@@ -181,9 +207,11 @@ def ai_prompt_search(
         graph_summary=g_sum,
         profile_summary=p_sum,
         deep=deep,
+        chat_history=chat_history,
     )
-    ttl = 15 if since_hours == 24 else 60
-    jarvis_fast.cache_set(fast_scope, question, answer, "deep" if deep else "live", ttl_minutes=ttl)
+    if not has_history and matches:
+        ttl = 15 if since_hours == 24 else 60
+        jarvis_fast.cache_set(fast_scope, question, answer, "deep" if deep else "live", ttl_minutes=ttl)
     return answer, matches
 
 
