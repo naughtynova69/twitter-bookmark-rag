@@ -16,17 +16,19 @@ from config import settings
 
 # Primary Studio-Grade $0 Voice Stack (zero ffmpeg, Vercel-native)
 # STT: Google gemini-3.5-transcribe (2.8s) -> Groq whisper-large-v3
-# TTS: Groq Orpheus v1 English (2.1s, 3.8x faster!) -> Gemini 3.8 Flash-Lite TTS -> edge-tts
-GROQ_TTS_MODEL = "canopylabs/orpheus-v1-english"
-GROQ_JARVIS_VOICE = "daniel"  # Refined, articulate male Jarvis voice (2.3s on Groq LPU)
+# TTS: Gemini 3.1 / 3.8 / 2.5 Neural TTS (Alnilam, 1.2x smooth low-tone British JARVIS) -> edge-tts fallback
 GEMINI_STT_MODEL = "gemini-3.5-transcribe"
-GEMINI_TTS_PRIMARY = "gemini-3.8-flash-lite-tts"
-GEMINI_TTS_FALLBACK = "gemini-3.1-flash-tts-preview"
-GEMINI_JARVIS_VOICE = "Charon"
+GEMINI_TTS_MODELS = (
+    "gemini-3.1-flash-tts-preview",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-2.5-flash-preview-tts",
+)
+GEMINI_JARVIS_VOICE = "Alnilam"  # Deep, smooth, soothing British JARVIS baritone
 
-# Ultimate fallback (edge-tts)
+# Ultimate fallback (edge-tts, tuned low-tone British at +15% crisp pace)
 EDGE_JARVIS_VOICE = "en-GB-RyanNeural"
-DEFAULT_VOICE_RATE = "+20%"
+DEFAULT_VOICE_RATE = "+15%"
+DEFAULT_VOICE_PITCH = "-6Hz"
 
 _SWE_VOCAB_HINT = (
     "Jarvis, Vijay, PocketRadix, VPS, ARM, Oracle Cloud, Firebase Spark, Groq, Gemini, "
@@ -140,41 +142,18 @@ def transcribe_telegram_voice(file_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# TTS: Primary Groq Orpheus v1 (2.1s) -> Gemini 3.8/3.1 TTS -> edge-tts
+# TTS: Primary Gemini 3.1 / 3.8 / 2.5 Neural TTS (Alnilam 1.2x British) -> edge-tts
 # ---------------------------------------------------------------------------
-def _groq_orpheus_wav(spoken_text: str) -> bytes | None:
-    if not settings.LLM_API_KEY:
-        return None
-    t0 = time.perf_counter()
-    try:
-        r = httpx.post(
-            f"{settings.LLM_BASE_URL}/audio/speech",
-            headers={"Authorization": f"Bearer {settings.LLM_API_KEY}"},
-            json={
-                "model": GROQ_TTS_MODEL,
-                "voice": GROQ_JARVIS_VOICE,
-                "input": spoken_text[:500],
-                "response_format": "wav",
-            },
-            timeout=10.0,
-        )
-        r.raise_for_status()
-        if len(r.content) > 1000:
-            jarvis_fast.record_api_call("groq", GROQ_TTS_MODEL, latency_ms=int((time.perf_counter() - t0) * 1000))
-            return r.content
-    except Exception:
-        pass
-    return None
-
-
 def _gemini_tts_wav(spoken_text: str) -> bytes | None:
     if not settings.GEMINI_API_KEY:
         return None
     prompt = (
-        "Read the following reply aloud at a crisp, natural 1.15x pace in a calm, articulate, "
-        f"warm British butler tone like JARVIS (do not add extra words):\n\n{spoken_text}"
+        "Speak 20% faster than normal (a crisp, smooth 1.2x conversational pace) while keeping a soft-spoken, "
+        "deeply relaxed, smooth low-pitched refined British English accent — warm, calming, and soothing like "
+        "Paul Bettany as J.A.R.V.I.S. Read only the exact text below:\n\n"
+        f"{spoken_text}"
     )
-    for model in (GEMINI_TTS_PRIMARY, GEMINI_TTS_FALLBACK):
+    for model in GEMINI_TTS_MODELS:
         t0 = time.perf_counter()
         try:
             r = httpx.post(
@@ -210,7 +189,7 @@ def _gemini_tts_wav(spoken_text: str) -> bytes | None:
 async def _edge_tts_mp3(spoken_text: str, rate: str = DEFAULT_VOICE_RATE) -> bytes:
     import edge_tts
 
-    comm = edge_tts.Communicate(spoken_text, voice=EDGE_JARVIS_VOICE, rate=rate)
+    comm = edge_tts.Communicate(spoken_text, voice=EDGE_JARVIS_VOICE, rate=rate, pitch=DEFAULT_VOICE_PITCH)
     chunks: list[bytes] = []
     async for msg in comm.stream():
         if msg["type"] == "audio":
@@ -220,18 +199,14 @@ async def _edge_tts_mp3(spoken_text: str, rate: str = DEFAULT_VOICE_RATE) -> byt
 
 def synthesize_jarvis_audio(html_text: str, rate: str = DEFAULT_VOICE_RATE) -> tuple[bytes, str, str] | None:
     """
-    Generate studio-grade Jarvis voice audio in memory ($0, works on Vercel):
-      1) Primary: Groq Orpheus v1 English (`daniel`, ~2.1s, 3.8x faster than Gemini TTS!)
-      2) Backup 1: Google Gemini 3.8 / 3.1 Neural TTS (`Charon`)
-      3) Backup 2: edge-tts (`en-GB-RyanNeural`)
+    Generate soothing low-tone 1.2x British JARVIS voice audio in memory ($0, works on Vercel):
+      1) Primary: Google Gemini 3.1 / 3.8 / 2.5 Neural TTS (`Alnilam`, 1.2x low-tone British)
+      2) Backup: edge-tts (`en-GB-RyanNeural`, `-6Hz` pitch, `+15%` pace)
     Returns (audio_bytes, filename, mime_type).
     """
-    spoken = _clean_for_speech(html_text, max_chars=500)
+    spoken = _clean_for_speech(html_text, max_chars=650)
     if not spoken:
         return None
-    wav = _groq_orpheus_wav(spoken)
-    if wav:
-        return wav, "jarvis_briefing.wav", "audio/wav"
     wav = _gemini_tts_wav(spoken)
     if wav:
         return wav, "jarvis_briefing.wav", "audio/wav"
