@@ -213,16 +213,25 @@ async def run_timeline_harvest(count: int = 20, min_score: int = 7, verify_pages
     scored = ai_engine.score_scout_batch(candidates, agent_role="ai")
     winners = [t for t in candidates if scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score]
 
-    # Fetch top 4 replies ONLY for high-signal winners so reply_verifier is 100% honest
-    if winners and not circuit_tripped:
+    # Fetch top 4 replies + login-free thread unroll (via RustScrapling) for high-signal winners!
+    import rscr_client
+
+    if winners:
         for t in winners[:8]:
-            try:
-                t["top_comments"] = await sync_bookmarks._fetch_top_comments(
-                    client, t["tweet_id"], t.get("author_handle", ""), limit=4
-                )
-                await asyncio.sleep(0.4)
-            except Exception:
-                t["top_comments"] = []
+            if not circuit_tripped:
+                try:
+                    t["top_comments"] = await sync_bookmarks._fetch_top_comments(
+                        client, t["tweet_id"], t.get("author_handle", ""), limit=4
+                    )
+                    await asyncio.sleep(0.4)
+                except Exception:
+                    t["top_comments"] = []
+            # Unroll multi-tweet threads login-free (0 X cookies!) when thread markers appear
+            txt_low = (t.get("text") or "").lower()
+            if rscr_client.is_available() and any(m in txt_low for m in ("🧵", "1/", "thread", "👇")):
+                unrolled = await rscr_client.unroll_x_thread(t.get("tweet_url") or "")
+                if unrolled and len(unrolled) > len(t.get("text") or ""):
+                    t["text"] = unrolled
 
     verdicts = reply_verifier.verify_items_batch(winners) if winners else {}
     kept_records: list[dict[str, Any]] = []

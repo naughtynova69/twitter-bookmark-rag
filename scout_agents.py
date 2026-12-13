@@ -117,18 +117,37 @@ def _load_scout_x_cookies() -> Path | None:
 
 async def _fetch_x_gentle(client: Any, query: str, count: int = 10) -> list[dict[str, Any]]:
     """
-    2-Stage X Fetch:
+    3-Stage X Fetch:
+      Stage 0 (Login-Free RustScrapling): If RSCR_SEARCH_PROVIDER_URL is configured, runs 0-cookie rscr x search first!
       Stage 1: product='Latest' + since:<24h> (strictly today's drops).
-      Stage 2: ONLY if Stage 1 yields < 3 clean candidates, falls back to product='Top' + since:<72h>
-               (still freshest top tweets, never stale week-old viral reposts!).
+      Stage 2: ONLY if Stage 1 yields < 3 clean candidates, falls back to product='Top' + since:<36h>.
     """
     global _X_CIRCUIT_OPEN
-    if _X_CIRCUIT_OPEN or client is None or not query:
+    if not query:
         return []
     out: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+
+    from datetime import datetime, timedelta, timezone
+    import rscr_client
+
+    # Stage 0: Login-free RustScrapling search when search provider URL is configured (0 X cookies!)
+    if os.getenv("RSCR_SEARCH_PROVIDER_URL", "").strip() and rscr_client.is_available():
+        since_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%d")
+        rscr_items = await rscr_client.search_x_login_free(query, limit=count, since_ymd=since_24h)
+        for d in rscr_items:
+            if public_harvester.is_spam(d["text"]):
+                continue
+            ext = browser_inspector.pick_offer_url(d.get("urls") or [])
+            d["canonical_url"] = public_harvester.canonicalize_url(ext) if ext else None
+            seen_ids.add(d["tweet_id"])
+            out.append(d)
+        if len(out) >= 3:
+            return out
+
+    if _X_CIRCUIT_OPEN or client is None:
+        return out
     try:
-        from datetime import datetime, timedelta, timezone
 
         def _collect_raw(results: Any) -> None:
             for t in results or []:

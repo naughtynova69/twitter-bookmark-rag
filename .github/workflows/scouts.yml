@@ -38,6 +38,25 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-sync.txt
 
+      - name: Cache RustScrapling v0.2.0 binary
+        id: cache-rscr
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/rscr
+          key: rscr-v0.2.0-linux-x86_64
+
+      - name: Install RustScrapling v0.2.0 (prebuilt static binary)
+        if: steps.cache-rscr.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/rscr
+          curl -sSL "https://github.com/iiinno/RustScrapling/releases/download/v0.2.0/rustscrapling-v0.2.0-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C ~/.local/rscr --strip-components=1
+          chmod +x ~/.local/rscr/rustscrapling
+
+      - name: Add rscr to PATH
+        run: |
+          ln -sf ~/.local/rscr/rustscrapling ~/.local/rscr/rscr
+          echo "$HOME/.local/rscr" >> $GITHUB_PATH
+
       - name: Run Cloud Discovery Agents
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

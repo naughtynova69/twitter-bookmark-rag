@@ -136,9 +136,21 @@ async def _jina_reader_fetch(url: str) -> str | None:
 
 
 async def inspect_url(url: str, offer_title: str) -> dict[str, Any]:
-    """Three-stage inspect (fast HTTP -> Jina Reader Markdown -> Playwright) + Groq verification."""
-    text, final_url = await _fast_http_fetch(url)
+    """Four-stage inspect (Stage 0: RustScrapling native MD -> fast HTTP -> Jina Reader -> Playwright) + Groq verify."""
+    import rscr_client
+
+    text: str | None = None
+    final_url = url
     gated = False
+
+    # Stage 0 (~0.4-1.0s, 26.9MB RSS): RustScrapling native Markdown extraction (zero r.jina.ai limits!)
+    if rscr_client.is_available():
+        rscr_md = await rscr_client.fetch_url_markdown(url, max_chars=3000, timeout=11.0)
+        if rscr_md and not _looks_gated(rscr_md):
+            text = rscr_md
+
+    if not text:
+        text, final_url = await _fast_http_fetch(url)
     if not text:
         text = await _jina_reader_fetch(final_url)
     if not text:
