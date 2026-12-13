@@ -102,11 +102,45 @@ def record_strategy_outcome(strategy_id: int | None, kept: int, live_verified: i
 
 
 EVOLVE_SYSTEM = (
-    "You are a recursive self-improvement optimizer for Vijay's 5 web-discovery agents.\n"
-    "Given winning queries, Vijay's top interests, and Graphify hubs, mutate 1 sharper X search query per agent "
-    "(always include -crypto -airdrop and min_faves:10..30 to avoid spam).\n"
-    'Return ONLY JSON: {"mutations":[{"agent":"ai|cloud|vpn|hw|learn","query":"<X search query>"}]}'
+    "You are Nemotron-3-Ultra, Chief Evolution Strategist for Vijay's 6 cloud X-search agents "
+    "(ai, cloud, vpn, hw, learn, grants).\n"
+    "Given Vijay's REAL claimed ('Done') deals, rejected ('Ignored') noise, top winning queries, and Knowledge Graph hubs, "
+    "mutate up to 4 sharp, realistic X search queries (focusing on weak/low-yield agents).\n"
+    "STRICT QUALITY RULES:\n"
+    "- NEVER invent nonsense phrases like 'free ultra', duplicate words ('credits credits'), or generic spam.\n"
+    "- NEVER target Google Cloud / GCP $300 billing trials, paid Claude/OpenAI subscriptions, mobile games, wallpapers, or crypto/trading.\n"
+    "- For 'cloud': prioritize lesser-known/startup Always-Free VPS, unlimited VPS, Oracle-style ARM/KVM/NAT free servers, Firebase Spark, indie PaaS.\n"
+    "- For 'grants': ONLY hackathons/programs that explicitly grant free API tokens, GPU compute, or cloud credits.\n"
+    "- Keep each query concise (<140 chars), valid X search syntax with `-crypto -airdrop lang:en`.\n"
+    'Return ONLY JSON: {"mutations":[{"agent":"ai|cloud|vpn|hw|learn|grants","query":"valid X search query"}]}'
 )
+
+
+def _is_valid_mutated_query(q: str) -> bool:
+    """Reject 8B-style hallucinated garbage, repeated words, or forbidden GCP $300 / paid-sub queries."""
+    low = (q or "").lower().strip()
+    if len(low) < 18 or len(low) > 190:
+        return False
+    bad_phrases = ("free ultra", "google cloud", "gcp", "vertex ai", "claude pro", "chatgpt plus", "wallpaper", "android game")
+    if any(bp in low for bp in bad_phrases):
+        return False
+    words = low.split()
+    if any(words[i] == words[i + 1] for i in range(len(words) - 1)):
+        return False
+    return True
+
+
+def purge_bad_strategies() -> int:
+    """Deactivate any previously mutated garbage queries (e.g. 8B 'free ultra' or forbidden GCP queries)."""
+    deactivated = 0
+    with db.get_conn() as conn:
+        rows = conn.execute("SELECT id, query FROM agent_strategies WHERE active = TRUE").fetchall()
+        bad_ids = [r["id"] for r in rows if not _is_valid_mutated_query(r["query"])]
+        if bad_ids:
+            conn.execute("UPDATE agent_strategies SET active = FALSE WHERE id = ANY(%s)", (bad_ids,))
+            deactivated = len(bad_ids)
+        conn.commit()
+    return deactivated
 
 
 def evolve_strategies() -> dict[str, Any]:
@@ -155,12 +189,28 @@ def evolve_strategies() -> dict[str, Any]:
     p_sum = db.get_user_profile_summary()
     top_lines = "\n".join(f"- [{r['agent_key']}|r={r['reward']:.2f}] {r['query']}" for r in top_strats)
 
+    with db.get_conn() as conn:
+        done_rows = conn.execute(
+            "SELECT source, offer_title FROM bookmarks WHERE status = 'done' ORDER BY bookmarked_at DESC LIMIT 8"
+        ).fetchall()
+        ign_rows = conn.execute(
+            "SELECT source, offer_title FROM bookmarks WHERE status = 'ignored' ORDER BY bookmarked_at DESC LIMIT 8"
+        ).fetchall()
+    done_txt = "; ".join(f"{r['offer_title']}" for r in done_rows if r.get("offer_title")) or "None yet"
+    ign_txt = "; ".join(f"{r['offer_title']}" for r in ign_rows if r.get("offer_title")) or "None yet"
+
     try:
-        raw, provider = orchestrator.orchestrator_chat(
+        raw, provider = orchestrator.chief_orchestrate(
             EVOLVE_SYSTEM,
-            f"{p_sum}\n{g_sum}\n\nTop Current Queries:\n{top_lines}",
+            f"Profile: {p_sum}\nGraph: {g_sum}\n\n"
+            f"Vijay CLAIMED (Done): {done_txt}\n"
+            f"Vijay REJECTED (Ignored): {ign_txt}\n\n"
+            f"Top Current Queries:\n{top_lines}",
+            role="ultra",
+            interactive=False,
             json_mode=True,
-            max_tokens=500,
+            max_tokens=900,
+            temperature=0.25,
         )
         parsed = ai_engine._extract_json(raw)
         mutations = parsed.get("mutations") or []
@@ -168,7 +218,7 @@ def evolve_strategies() -> dict[str, Any]:
             for m in mutations[:5]:
                 ak = str(m.get("agent") or "").strip().lower()
                 q = str(m.get("query") or "").strip()
-                if ak in SEED_STRATEGIES and len(q) >= 15:
+                if ak in SEED_STRATEGIES and _is_valid_mutated_query(q):
                     cur = conn.execute(
                         """
                         INSERT INTO agent_strategies (agent_key, source_type, query, reward)

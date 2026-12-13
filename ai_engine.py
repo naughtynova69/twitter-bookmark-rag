@@ -371,12 +371,35 @@ SCOUT_PROMPTS = {
 }
 
 
+_LEARNED_RULES_CACHE: tuple[float, str] = (0.0, "")
+
+
+def _get_learned_rules_patch() -> str:
+    """Load self-evolved scoring rules from Neon `learned_rules` (cached 5 min, 0 extra latency)."""
+    global _LEARNED_RULES_CACHE
+    now = time.time()
+    if now - _LEARNED_RULES_CACHE[0] < 300.0:
+        return _LEARNED_RULES_CACHE[1]
+    patch = ""
+    try:
+        import db
+
+        with db.get_conn() as conn:
+            row = conn.execute("SELECT prompt_patch FROM learned_rules WHERE id = 1").fetchone()
+            if row and row.get("prompt_patch"):
+                patch = "\n\nSELF-LEARNED RUBRIC FROM VIJAY'S REAL FEEDBACK:\n" + str(row["prompt_patch"]).strip()
+    except Exception:
+        patch = ""
+    _LEARNED_RULES_CACHE = (now, patch)
+    return patch
+
+
 def score_scout_batch(tweets: list[dict[str, Any]], agent_role: str = "ai") -> dict[str, dict[str, Any]]:
     """Score & filter X discovery candidates in 1 batched Groq call; returns tweet_id -> scored dict."""
     if not tweets:
         return {}
 
-    sys_prompt = SCOUT_PROMPTS.get(agent_role, SCOUT_PROMPTS["ai"])
+    sys_prompt = SCOUT_PROMPTS.get(agent_role, SCOUT_PROMPTS["ai"]) + _get_learned_rules_patch()
     chunk_size = max(1, min(settings.BATCH_SIZE, 10))
     results: dict[str, dict[str, Any]] = {}
 
