@@ -136,8 +136,8 @@ def evolve_strategies() -> dict[str, Any]:
                         conn.execute("UPDATE agent_strategies SET active = FALSE WHERE id = %s", (r["id"],))
                         pruned += 1
                 # Hard per-agent cap (8 active strategies max) to prevent bloat between weekly audits
-                if len(rows) > 8:
-                    drop_ids = [r["id"] for r in rows[8:]]
+                if len(active_rows) > 8:
+                    drop_ids = [r["id"] for r in active_rows[8:]]
                     conn.execute("UPDATE agent_strategies SET active = FALSE WHERE id = ANY(%s)", (drop_ids,))
                     pruned += len(drop_ids)
 
