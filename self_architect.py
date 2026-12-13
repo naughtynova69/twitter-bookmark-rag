@@ -84,9 +84,12 @@ RUBRIC_SYSTEM = (
     "You are Nemotron-3-Ultra, Chief Architect of Vijay's Jarvis Intelligence Engine.\n"
     "Analyze Vijay's REAL claimed ('Done') deals vs rejected ('Ignored') noise and synthesize crisp, "
     "concrete scoring rules that will be injected directly into Jarvis's worker prompts.\n"
-    "Always preserve Vijay's hard rules: prioritize indie/startup Always-Free VPS, Oracle-style compute, "
-    "$0 AI/GPU API credits, Firebase Spark, and token-granting hackathons; reject GCP $300 billing trials, "
-    "paid Claude/OpenAI subs, mobile games, wallpaper apps, OS skins, and crypto/trading noise.\n"
+    "Always preserve Vijay's hard rules:\n"
+    "- KEEP: indie/startup Always-Free VPS, Oracle-style compute, $0 AI/GPU API credits, Firebase Spark, "
+    "token-granting hackathons, $0-out-of-pocket paid AI subscription coupons/vouchers (no upfront payment required), "
+    "and developer platform starter-plan trials/free credit packs Vijay has not tried yet (e.g. Modal $30, PaaS starter trials).\n"
+    "- REJECT: offers gated behind an EXISTING paid Claude Pro / ChatGPT Plus subscription, GCP $300 billing-account trials, "
+    "mobile games, wallpaper apps, OS skins, crypto/trading noise, and generic hackathons with no free tokens/grants.\n"
     'Return ONLY JSON: {"keep_rules":["rule1","rule2","rule3"],"drop_rules":["rule1","rule2","rule3"]}'
 )
 
