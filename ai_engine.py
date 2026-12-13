@@ -520,7 +520,19 @@ def rag_answer(
             include_comments=True,
         )
         saved_chars = max(0, comp_stats["raw_chars"] - comp_stats["compressed_chars"])
+        # Zero-latency query-specific Knowledge Graph Micro-Subgraph from matched rows (0 extra DB queries!)
+        kg_counter: dict[str, int] = {}
+        for b in bookmarks[:max_items]:
+            for fact in (b.get("kg_facts") or []):
+                f_str = str(fact).strip()
+                if f_str:
+                    kg_counter[f_str] = kg_counter.get(f_str, 0) + 1
+        top_kg = [k for k, _ in sorted(kg_counter.items(), key=lambda x: x[1], reverse=True)[:8]]
+        kg_line = f"Matched Knowledge Graph Subgraph: {', '.join(top_kg)}\n" if top_kg else ""
+        if graph_summary:
+            kg_line += f"Vault Topology: {jarvis_fast.compress_text(graph_summary, 180)}\n"
         vault_section = (
+            f"{kg_line}"
             f"Optional Vault Evidence ({comp_stats['items']} matches — USE ONLY IF DIRECTLY RELEVANT TO VIJAY'S MESSAGE):\n"
             f"{packed_items}"
         )

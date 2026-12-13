@@ -132,9 +132,14 @@ def evolve_strategies() -> dict[str, Any]:
             ).fetchall()
             if len(active_rows) > 3:
                 for r in active_rows[3:]:
-                    if r["runs"] >= 4 and r["reward"] < 0.35:
+                    if r["runs"] >= 3 and r["reward"] < 0.50:
                         conn.execute("UPDATE agent_strategies SET active = FALSE WHERE id = %s", (r["id"],))
                         pruned += 1
+                # Hard per-agent cap (8 active strategies max) to prevent bloat between weekly audits
+                if len(rows) > 8:
+                    drop_ids = [r["id"] for r in rows[8:]]
+                    conn.execute("UPDATE agent_strategies SET active = FALSE WHERE id = ANY(%s)", (drop_ids,))
+                    pruned += len(drop_ids)
 
         top_strats = conn.execute(
             """

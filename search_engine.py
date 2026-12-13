@@ -166,6 +166,7 @@ def ai_prompt_search(
                 min_worthwhile=min_w,
                 exclude_bad_verdicts=True,
                 allow_unmatched_fallback=False,
+                kg_entities=expanded.get("entities") or [],
             )
             for row in rows:
                 tid = row["tweet_id"]
