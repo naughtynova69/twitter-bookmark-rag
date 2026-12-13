@@ -793,6 +793,7 @@ def get_stats() -> dict[str, int]:
             SELECT
                 COUNT(*) AS total,
                 COUNT(*) FILTER (WHERE source = 'bookmark') AS bookmarks_total,
+                COUNT(*) FILTER (WHERE source = 'home_timeline') AS home_timeline,
                 COUNT(*) FILTER (WHERE source IN ('agent_deals', 'agent_ai', 'agent_cloud', 'agent_vpn', 'agent_hw', 'agent_learn', 'agent_intel')) AS scouts_total,
                 COUNT(*) FILTER (WHERE source = 'agent_ai') AS agent_ai,
                 COUNT(*) FILTER (WHERE source = 'agent_cloud') AS agent_cloud,

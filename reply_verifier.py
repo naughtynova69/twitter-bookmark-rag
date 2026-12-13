@@ -48,6 +48,15 @@ PAID_SUB_EXCLUSION_PATTERNS = (
 )
 PAID_SUB_REGEXES = [re.compile(p, re.IGNORECASE) for p in PAID_SUB_EXCLUSION_PATTERNS]
 
+# Consumer noise & irrelevant fluff (Vijay wants SWE / AI / VPS / Infra / Hardware / Grants ONLY)
+CONSUMER_NOISE_PATTERNS = (
+    r"\b(android|ios|iphone|ipad|mobile|steam|epic)\s+(games?|gaming|wallpaper|wallpapers|icon\s+pack|ringtone)\b",
+    r"\b(wallpaper\s+app|wallpapers\s+free|icon\s+pack|macos\s+(skin|theme|interface)\s+for\s+windows)\b",
+    r"\b(forex|memecoin|crypto\s+signals?|trading\s+setup|day\s+trading|options\s+signals?|nft\s+mint)\b",
+    r"\b(photo\s+filter|selfie\s+app|camera\s+filter|lensprint|patterns\s+wallpaper|wacos)\b",
+)
+CONSUMER_NOISE_REGEXES = [re.compile(p, re.IGNORECASE) for p in CONSUMER_NOISE_PATTERNS]
+
 # Accepted low-friction verification signals ($0, debit verification, $1 refundable hold, age verify)
 LOW_FRICTION_FREE_TERMS = (
     "no credit card", "free tier", "100% free", "open source", "open-source", "free api",
@@ -57,8 +66,13 @@ LOW_FRICTION_FREE_TERMS = (
 
 
 def is_excluded_paid_subscription(text: str) -> bool:
-    """Reject offers requiring a paid Claude or OpenAI/ChatGPT subscription."""
+    """Reject offers requiring a paid Claude/OpenAI subscription or GCP $300 billing trial."""
     return any(rx.search(text or "") for rx in PAID_SUB_REGEXES)
+
+
+def is_irrelevant_consumer_noise(text: str) -> bool:
+    """Reject mobile games, wallpaper apps, OS skins, crypto/trading setups, and non-SWE consumer fluff."""
+    return any(rx.search(text or "") for rx in CONSUMER_NOISE_REGEXES)
 
 
 def days_until_deadline(deadline_str: str | None) -> float | None:
@@ -113,7 +127,7 @@ def compute_deal_priority_score(item: dict[str, Any]) -> float:
     Returns 0.0 if excluded (paid Claude/OpenAI sub required, bait, or patched).
     """
     txt = f"{item.get('offer_title') or ''} {item.get('offer_summary') or ''} {item.get('text') or ''}"
-    if is_excluded_paid_subscription(txt):
+    if is_excluded_paid_subscription(txt) or is_irrelevant_consumer_noise(txt):
         return 0.0
     if (item.get("reply_verdict") or "") in ("bait", "patched"):
         return 0.0
@@ -194,12 +208,12 @@ def heuristic_screen(text: str, top_comments: list[dict[str, Any]] | None = None
 
 VERIFY_REPLIES_SYSTEM = (
     "You audit tweets + their top replies for Vijay to separate REAL WORKING FREEBIES/METHODS from ENGAGEMENT BAIT or PATCHED/EXPIRED deals.\n"
-    "Rules:\n"
+    "STRICT RULES:\n"
     "- verdict='bait' if tweet asks people to comment/follow/RT for a DM or replies call it fake/bait/no DM.\n"
     "- verdict='patched' if replies say it is expired, patched, fixed, dead, or out of stock.\n"
-    "- verdict='working' if replies confirm claiming it OR tweet gives a direct verifiable link/promo code with zero bait.\n"
-    "- verdict='unconfirmed' if unclear.\n"
-    "- urgency (1-10): 9-10 ONLY if it is a verified working limited-time SKU/credit/method likely to be patched or expire fast; 6-8 normal good deal; 1-3 bait/patched.\n"
+    "- verdict='working' ONLY if ACTUAL REPLIES in the 'replies' array confirm it works / was claimed! If 'replies' is empty [], NEVER return 'working' — return 'unconfirmed'!\n"
+    "- verdict='unconfirmed' if replies are empty or do not explicitly confirm claiming it.\n"
+    "- urgency (1-10): 9-10 ONLY if replies confirm a limited-time SKU/credit/VPS/method likely to expire fast; 6-8 normal good deal; 1-3 bait/patched.\n"
     'Return ONLY JSON: {"items":[{"id":"<tweet_id>","verdict":"working|unconfirmed|patched|bait","reason":"short 6-14 word reason","urgency":1-10}]}'
 )
 
@@ -245,6 +259,9 @@ def verify_items_batch(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
                 row = by_id.get(tid) or {}
                 verdict = str(row.get("verdict") or "unconfirmed").lower()
                 if verdict not in ("working", "unconfirmed", "patched", "bait"):
+                    verdict = "unconfirmed"
+                # Hard guard: NEVER allow 'working' when there are 0 actual replies to confirm it!
+                if verdict == "working" and not (it.get("top_comments") or []):
                     verdict = "unconfirmed"
                 urg = max(1, min(10, int(row.get("urgency") or (8 if verdict == "working" else 5))))
                 results[tid] = {

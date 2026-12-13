@@ -430,7 +430,7 @@ def _send_stats(chat_id: int | str) -> None:
         chat_id,
         f"📊 <b>Jarvis RAG + 4-Tier Fleet Telemetry</b>\n\n"
         f"• <b>Total items:</b> {s['total']}\n"
-        f"  ├ 🔖 Your bookmarks: {s['bookmarks_total']}\n"
+        f"  ├ ⚡ Home Timeline: {s.get('home_timeline', 0)} · 🔖 Bookmarks: {s['bookmarks_total']}\n"
         f"  ├ 🤖 AI Agent: {s['agent_ai']} · ☁️ VPS: {s['agent_cloud']}\n"
         f"  ├ 🛡 VPN: {s['agent_vpn']} · 🔧 HW/IoT: {s['agent_hw']}\n"
         f"  └ 📚 Learn: {s['agent_learn']} · 🏆 Grants: {s['agent_grants']}\n"

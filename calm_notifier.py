@@ -104,12 +104,43 @@ def _get_agent_deal_velocity() -> dict[str, Any]:
     }
 
 
+def _is_fresh_enough_for_alert(item: dict[str, Any], score: float, days_left: float | None) -> bool:
+    """
+    Vijay's Freshness Rule:
+    - Default: strict <= 24 hours old (by real tweet `created_at`).
+    - Exception: up to 7 days old ONLY IF an explicit future deadline has NOT passed
+      AND quality is elite (>= 8.5) AND verified working/live!
+    - Bookmarks (already seen by Vijay on X): ONLY alert if deadline is <= 48h away!
+    """
+    now = datetime.now(timezone.utc)
+    ts = item.get("created_at") or item.get("bookmarked_at")
+    if isinstance(ts, datetime):
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        age_hours = (now - ts).total_seconds() / 3600.0
+    else:
+        age_hours = 999.0
+
+    # Never re-alert tweets Vijay already saw & bookmarked himself, unless deadline <= 48h!
+    if item.get("source") == "bookmark":
+        return days_left is not None and 0.0 <= days_left <= 2.0
+
+    if age_hours <= 24.0:
+        return True
+
+    # 7-day exception for active future-deadline elite deals
+    if age_hours <= 168.0 and days_left is not None and days_left >= 0.0 and score >= 8.5:
+        if item.get("reply_verdict") == "working" or item.get("live_status") == "active":
+            return True
+    return False
+
+
 def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
     """
-    Pull unnotified worthwhile deals/frameworks across ALL 6 agents + bookmarks,
-    filter out paid Claude/OpenAI subscriptions & bait/patched, and sort strictly by:
-      Priority #1: Deal Quality (70%)
-      Priority #2: Deadline Proximity (30%)
+    Pull unnotified worthwhile deals/frameworks across Home Timeline + S-Tier Radar + 6 Agents
+    (excluding already-bookmarked tweets unless deadline <= 48h),
+    enforcing strict 24h max tweet age (or <=7d future-deadline elite exception),
+    filtering out paid Claude/OpenAI subs, GCP $300 billing, consumer junk & bait/patched.
     """
     with db.get_conn() as conn:
         rows = conn.execute(
@@ -124,8 +155,9 @@ def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
               AND live_status <> 'expired'
               AND reply_verdict NOT IN ('bait', 'patched')
               AND (is_freebie = TRUE OR worthwhile_score >= 8)
-            ORDER BY bookmarked_at DESC
-            LIMIT 40
+              AND COALESCE(created_at, bookmarked_at) >= NOW() - INTERVAL '7 days'
+            ORDER BY COALESCE(created_at, bookmarked_at) DESC
+            LIMIT 60
             """
         ).fetchall()
 
@@ -133,10 +165,13 @@ def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
     for r in rows:
         item = dict(r)
         score = reply_verifier.compute_deal_priority_score(item)
-        if score < 6.2:
+        if score < 6.8:
+            continue
+        days_left = reply_verifier.days_until_deadline(item.get("deadline"))
+        if not _is_fresh_enough_for_alert(item, score, days_left):
             continue
         item["_deal_rank"] = score
-        item["_days_left"] = reply_verifier.days_until_deadline(item.get("deadline"))
+        item["_days_left"] = days_left
         ranked.append(item)
 
     ranked.sort(key=lambda x: (x["_deal_rank"], x.get("worthwhile_score", 0)), reverse=True)
@@ -144,6 +179,7 @@ def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
 
 
 DOMAIN_LABELS = {
+    "home_timeline": "⚡ X Home Timeline (Live)",
     "agent_ai": "🤖 AI & ML",
     "agent_cloud": "☁️ VPS, Cloud & Infra",
     "agent_vpn": "🛡 VPN & Privacy",
@@ -185,7 +221,12 @@ def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
     for r in rows:
         item = dict(r)
         rv = (item.get("reply_verdict") or "unconfirmed").lower()
-        if rv == "bait" or reply_verifier.is_excluded_paid_subscription(f"{item.get('offer_title','')} {item.get('text','')}"):
+        blob = f"{item.get('offer_title','')} {item.get('text','')}"
+        if (
+            rv == "bait"
+            or reply_verifier.is_excluded_paid_subscription(blob)
+            or reply_verifier.is_irrelevant_consumer_noise(blob)
+        ):
             blocked_bait += 1
             continue
         if rv == "patched" or item.get("live_status") == "expired":
@@ -193,7 +234,10 @@ def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
             continue
 
         score = reply_verifier.compute_deal_priority_score(item)
-        if score < 6.0:
+        if score < 6.8:
+            continue
+        days_left = reply_verifier.days_until_deadline(item.get("deadline"))
+        if not _is_fresh_enough_for_alert(item, score, days_left):
             continue
         item["_deal_rank"] = score
         dom = DOMAIN_LABELS.get(item.get("source") or "", "🌐 Open Web & Scouts")
@@ -208,24 +252,21 @@ def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
     if not by_domain:
         lines.append("All quiet overnight, Sir — your 6 cloud agents kept scanning and blocked low-signal noise, with no new high-priority deals since midnight.")
     else:
-        # 1 packed Chief Orchestrator (Nemotron-3-Ultra) call for sharp 2-line Morning Executive Brief
+        # Fast 2s Groq 120B Executive Morning Brief (never times out on Vercel serverless!)
         try:
+            import ai_engine
             import jarvis_fast
-            import orchestrator
 
             flat_overnight = [it for grp in by_domain.values() for it in grp]
             flat_overnight.sort(key=lambda x: x["_deal_rank"], reverse=True)
-            packed, comp_stats = jarvis_fast.compress_items_for_llm(flat_overnight, max_items=20, text_budget=140, include_comments=False)
-            brief, _ = orchestrator.chief_orchestrate(
-                "You are JARVIS giving Vijay a 2-sentence morning executive summary of overnight verified deals. "
+            packed, comp_stats = jarvis_fast.compress_items_for_llm(flat_overnight, max_items=15, text_budget=140, include_comments=False)
+            brief = ai_engine._chat(
+                "You are JARVIS giving Vijay a 2-sentence morning executive summary of overnight verified SWE/AI/VPS/Grants deals. "
                 "Plain Telegram HTML only (<b>/<i>, no markdown tables). Highlight the #1 highest-quality/urgent item to claim first.",
                 f"Overnight compressed finds ({comp_stats['items']} items):\n{packed}",
-                role="ultra",
-                interactive=False,
-                json_mode=False,
-                max_tokens=750,
+                tier="smart",
                 temperature=0.2,
-                saved_chars=max(0, comp_stats["raw_chars"] - comp_stats["compressed_chars"]),
+                max_tokens=260,
             )
             if brief:
                 lines.append(f"🧠 <b>Jarvis Morning Brief:</b> {brief.strip()}\n")
@@ -282,9 +323,9 @@ def decide_notification(now_utc: datetime | None = None) -> dict[str, Any]:
     if _is_quiet_now(now_ist, cfg["quiet_start_ist"], cfg["quiet_end_ist"]):
         return {"action": "quiet_hours", "ist": now_ist.strftime("%H:%M")}
 
-    # Sharp 7:00 AM IST Overnight Intelligence Report (fires once between 07:00 and 07:25 IST)
+    # Sharp 7:00 AM IST Overnight Intelligence Report (fires strictly once between 07:00 and 07:50 IST)
     overnight_key = f"{now_ist.strftime('%Y-%m-%d')}_07:00_overnight"
-    if now_ist.hour == 7 and now_ist.minute <= 25 and cfg.get("last_window_key") != overnight_key:
+    if now_ist.hour == 7 and now_ist.minute <= 50 and cfg.get("last_window_key") != overnight_key:
         rep = build_overnight_7am_report(hours=8)
         with db.get_conn() as conn:
             conn.execute("UPDATE user_profile SET last_window_key = %s WHERE id = 1", (overnight_key,))

@@ -151,9 +151,9 @@ async def _fetch_x_gentle(client: Any, query: str, count: int = 10) -> list[dict
 
         if len(out) < 3 and not _X_CIRCUIT_OPEN:
             await asyncio.sleep(random.uniform(4.5, 7.0))
-            since_72h = (datetime.now(timezone.utc) - timedelta(hours=72)).strftime("%Y-%m-%d")
-            q_72h = f"{query} since:{since_72h}" if "since:" not in query else query
-            _collect_raw(await client.search_tweet(q_72h, product="Top", count=count))
+            since_36h = (datetime.now(timezone.utc) - timedelta(hours=36)).strftime("%Y-%m-%d")
+            q_36h = f"{query} since:{since_36h}" if "since:" not in query else query
+            _collect_raw(await client.search_tweet(q_36h, product="Top", count=count))
     except Exception as exc:
         msg = str(exc).lower()
         if any(code in msg for code in ("429", "403", "401", "rate limit", "locked", "challenge", "suspended")):
@@ -176,6 +176,17 @@ async def run_one_agent(
     min_score = int(tuning["min_score"])
     x_query = strategy["query"] if strategy else ""
     strategy_id = strategy["id"] if strategy else None
+
+    # Use Chief Orchestrator (Nemotron-3-Ultra) worker_queries 50% of runs when present!
+    try:
+        import jarvis_fast
+
+        directive = jarvis_fast.get_cached_directive() or {}
+        wq = (directive.get("worker_queries") or {}).get(agent_id)
+        if wq and isinstance(wq, str) and len(wq.strip()) >= 8 and random.random() < 0.5:
+            x_query = wq.strip()
+    except Exception:
+        pass
 
     try:
         pub_items, x_items = await asyncio.gather(
@@ -235,6 +246,9 @@ async def run_one_agent(
         for t in fresh:
             s = scored[t["tweet_id"]]
             if s.get("worthwhile_score", 0) < min_score:
+                continue
+            blob = f"{s.get('offer_title','')} {s.get('offer_summary','')} {t.get('text','')}"
+            if reply_verifier.is_excluded_paid_subscription(blob) or reply_verifier.is_irrelevant_consumer_noise(blob):
                 continue
             v = verdicts.get(t["tweet_id"]) or {"reply_verdict": "unconfirmed", "verdict_reason": None, "urgency_score": 6}
             if v["reply_verdict"] in ("bait", "patched"):

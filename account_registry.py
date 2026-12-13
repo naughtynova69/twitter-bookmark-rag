@@ -221,7 +221,21 @@ async def poll_top_accounts(batch_size: int = 8) -> dict[str, int]:
                 continue
 
             existing = db.get_existing_tweet_ids([t["tweet_id"] for t in raw_list])
-            fresh = [t for t in raw_list if t["tweet_id"] not in existing and not public_harvester.is_spam(t["text"])]
+            from datetime import datetime, timezone
+            now_utc = datetime.now(timezone.utc)
+            fresh = []
+            for t in raw_list:
+                if t["tweet_id"] in existing or public_harvester.is_spam(t["text"]):
+                    continue
+                if reply_verifier.is_excluded_paid_subscription(t["text"]) or reply_verifier.is_irrelevant_consumer_noise(t["text"]):
+                    continue
+                ts = t.get("created_at")
+                if isinstance(ts, datetime):
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=timezone.utc)
+                    if (now_utc - ts).total_seconds() > 48 * 3600:
+                        continue
+                fresh.append(t)
             if not fresh:
                 continue
 

@@ -56,6 +56,11 @@ async def fetch_hn(query: str, limit: int = 5, since_hours: int | None = None) -
                 url = hit.get("url") or f"https://news.ycombinator.com/item?id={oid}"
                 if not oid or not title or is_spam(title):
                     continue
+                created_ts = (
+                    datetime.fromtimestamp(int(hit["created_at_i"]), tz=timezone.utc)
+                    if hit.get("created_at_i")
+                    else datetime.now(timezone.utc)
+                )
                 items.append(
                     {
                         "tweet_id": f"hn_{oid}",
@@ -65,7 +70,7 @@ async def fetch_hn(query: str, limit: int = 5, since_hours: int | None = None) -
                         "tweet_url": f"https://news.ycombinator.com/item?id={oid}",
                         "urls": [url],
                         "canonical_url": canonicalize_url(url),
-                        "created_at": datetime.now(timezone.utc),
+                        "created_at": created_ts,
                         "likes": int(hit.get("points") or 0),
                     }
                 )
@@ -94,6 +99,11 @@ async def fetch_github(query: str, limit: int = 4) -> list[dict[str, Any]]:
                 stars = int(repo.get("stargazers_count") or 0)
                 if not rid or not full_name or is_spam(desc):
                     continue
+                raw_dt = repo.get("pushed_at") or repo.get("created_at") or ""
+                try:
+                    created_ts = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+                except Exception:
+                    created_ts = datetime.now(timezone.utc)
                 items.append(
                     {
                         "tweet_id": f"gh_{rid}",
@@ -103,7 +113,7 @@ async def fetch_github(query: str, limit: int = 4) -> list[dict[str, Any]]:
                         "tweet_url": url,
                         "urls": [url] + ([repo["homepage"]] if repo.get("homepage") else []),
                         "canonical_url": canonicalize_url(url),
-                        "created_at": datetime.now(timezone.utc),
+                        "created_at": created_ts,
                         "likes": stars,
                     }
                 )
@@ -129,6 +139,11 @@ async def fetch_reddit(subreddits: list[str], limit: int = 4) -> list[dict[str, 
                         continue
                     selftext = (d.get("selftext") or "").strip()[:260]
                     link = d.get("url") or f"https://www.reddit.com{d.get('permalink', '')}"
+                    created_ts = (
+                        datetime.fromtimestamp(float(d["created_utc"]), tz=timezone.utc)
+                        if d.get("created_utc")
+                        else datetime.now(timezone.utc)
+                    )
                     items.append(
                         {
                             "tweet_id": f"rd_{rid}",
@@ -138,7 +153,7 @@ async def fetch_reddit(subreddits: list[str], limit: int = 4) -> list[dict[str, 
                             "tweet_url": f"https://www.reddit.com{d.get('permalink', '')}",
                             "urls": [link],
                             "canonical_url": canonicalize_url(link),
-                            "created_at": datetime.now(timezone.utc),
+                            "created_at": created_ts,
                             "likes": int(d.get("ups") or 0),
                         }
                     )
@@ -165,6 +180,11 @@ async def fetch_devto(tag: str, limit: int = 3) -> list[dict[str, Any]]:
                 url = art.get("url") or ""
                 if not aid or not title or is_spam(title):
                     continue
+                raw_pub = art.get("published_at") or ""
+                try:
+                    created_ts = datetime.fromisoformat(raw_pub.replace("Z", "+00:00"))
+                except Exception:
+                    created_ts = datetime.now(timezone.utc)
                 items.append(
                     {
                         "tweet_id": f"dev_{aid}",
@@ -174,7 +194,7 @@ async def fetch_devto(tag: str, limit: int = 3) -> list[dict[str, Any]]:
                         "tweet_url": url,
                         "urls": [url],
                         "canonical_url": canonicalize_url(url),
-                        "created_at": datetime.now(timezone.utc),
+                        "created_at": created_ts,
                         "likes": int(art.get("positive_reactions_count") or 0),
                     }
                 )

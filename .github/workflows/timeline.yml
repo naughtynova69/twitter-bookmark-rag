@@ -1,0 +1,44 @@
+name: 10-Min X Home Timeline Rolling-Wheel Harvester
+
+on:
+  schedule:
+    # Fast rolling-wheel scan of Vijay's X 'For You' + 'Following' timeline every 10 minutes
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: jarvis-home-timeline
+  cancel-in-progress: false
+
+jobs:
+  timeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements*.txt'
+
+      - name: Install dependencies
+        run: pip install -r requirements-sync.txt
+
+      - name: Run Rolling-Wheel Home Timeline Harvester + Fast S-Tier Radar
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: openai/gpt-oss-120b
+          LLM_FAST_MODEL: openai/gpt-oss-20b
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          REQUESTY_API_KEY: ${{ secrets.REQUESTY_API_KEY }}
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+          COOKIES_JSON: ${{ secrets.COOKIES_JSON }}
+          VERIFY_OFFER_PAGES: 'true'
+        run: |
+          python timeline_harvester.py --count 20 --min-score 7
+          python account_registry.py --poll 6
