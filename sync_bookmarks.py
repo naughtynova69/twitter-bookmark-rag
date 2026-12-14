@@ -116,7 +116,7 @@ async def enrich_missing_comments(limit: int = 20) -> int:
     if not rows:
         return 0
     cookie_file = _normalize_cookies_source()
-    client = Client("en-US")
+    client = Client("en-US", timeout=25)
     client.load_cookies(str(cookie_file))
     updated = 0
     for r in rows:
@@ -213,14 +213,23 @@ async def sync_once(
     from twikit import Client
 
     cookie_file = _normalize_cookies_source()
-    client = Client("en-US")
+    client = Client("en-US", timeout=25)
     client.load_cookies(str(cookie_file))
 
     fetched = 0
     inserted = 0
     freebies_found = 0
 
-    page = await client.get_bookmarks(count=page_size)
+    page = None
+    for attempt in range(2):
+        try:
+            page = await client.get_bookmarks(count=page_size)
+            break
+        except Exception as exc:
+            if attempt == 0 and any(k in repr(exc).lower() for k in ("timeout", "connect", "protocol", "502", "503")):
+                await asyncio.sleep(3.0)
+                continue
+            raise
     page_num = 0
     seen_page_ids: set[str] = set()
 
@@ -364,7 +373,7 @@ def main() -> None:
             f"[sync] pages={result['pages']} fetched={result['fetched']} new={result['inserted']} freebies={result['freebies']}"
         )
     except Exception as exc:
-        print(f"[sync] ERROR: {exc}", file=sys.stderr)
+        print(f"[sync] ERROR: {repr(exc)}", file=sys.stderr)
         sys.exit(1)
 
 
