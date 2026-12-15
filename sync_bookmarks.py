@@ -169,17 +169,24 @@ async def send_telegram_alert(bookmark: dict[str, Any]) -> bool:
     }
 
     url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(
-            url,
-            json={
-                "chat_id": settings.TELEGRAM_CHAT_ID,
-                "text": msg,
-                "disable_web_page_preview": False,
-                "reply_markup": reply_markup,
-            },
-        )
-        return resp.status_code == 200
+    payload = {
+        "chat_id": settings.TELEGRAM_CHAT_ID,
+        "text": msg,
+        "disable_web_page_preview": False,
+        "reply_markup": reply_markup,
+    }
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(url, json=payload)
+                return resp.status_code == 200
+        except Exception as exc:
+            if attempt == 0:
+                await asyncio.sleep(2.0)
+                continue
+            print(f"[telegram] alert send failed: {repr(exc)}", file=sys.stderr)
+            return False
+    return False
 
 
 async def send_telegram_text(text: str, parse_mode: str | None = "HTML") -> bool:
@@ -193,15 +200,24 @@ async def send_telegram_text(text: str, parse_mode: str | None = "HTML") -> bool
     }
     if parse_mode:
         payload["parse_mode"] = parse_mode
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(url, json=payload)
-        if resp.status_code != 200 and parse_mode:
-            # Auto-fallback to plain text so a reminder is NEVER dropped
-            payload.pop("parse_mode", None)
-            resp = await client.post(url, json=payload)
-        if resp.status_code != 200:
-            print(f"[telegram] send failed {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
-        return resp.status_code == 200
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code != 200 and parse_mode:
+                    # Auto-fallback to plain text so a reminder is NEVER dropped
+                    payload.pop("parse_mode", None)
+                    resp = await client.post(url, json=payload)
+                if resp.status_code != 200:
+                    print(f"[telegram] send failed {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
+                return resp.status_code == 200
+        except Exception as exc:
+            if attempt == 0:
+                await asyncio.sleep(2.0)
+                continue
+            print(f"[telegram] text send failed: {repr(exc)}", file=sys.stderr)
+            return False
+    return False
 
 
 async def sync_once(
