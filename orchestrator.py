@@ -321,22 +321,47 @@ def chief_orchestrate(
         if hit is not None:
             return hit
 
+    # Extra high-quota fallback: Gemini 3.5 Flash (faster & separate quota from 3.8 Flash!)
+    if gem_model != settings.GEMINI_MODEL:
+        g35 = gemini_chat(
+            system_prompt,
+            user_prompt,
+            model=settings.GEMINI_MODEL,
+            json_mode=json_mode,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            thinking_budget=0,
+            saved_chars=saved_chars,
+            timeout_s=10.0,
+        )
+        if g35 is not None:
+            return g35
+
     t1 = time.perf_counter()
-    text = ai_engine._chat(
-        system_prompt,
-        user_prompt,
-        tier="smart",
-        temperature=temperature,
-        json_mode=json_mode,
-        max_tokens=max_tokens,
-    )
-    jarvis_fast.record_api_call(
-        "groq",
-        settings.LLM_MODEL,
-        latency_ms=int((time.perf_counter() - t1) * 1000),
-        saved_chars=saved_chars,
-    )
-    return text, f"groq:{settings.LLM_MODEL}"
+    try:
+        text = ai_engine._chat(
+            system_prompt,
+            user_prompt,
+            tier="smart",
+            temperature=temperature,
+            json_mode=json_mode,
+            max_tokens=max_tokens,
+        )
+        jarvis_fast.record_api_call(
+            "groq",
+            settings.LLM_MODEL,
+            latency_ms=int((time.perf_counter() - t1) * 1000),
+            saved_chars=saved_chars,
+        )
+        return text, f"groq:{settings.LLM_MODEL}"
+    except Exception as exc:
+        logger.warning("Groq exhausted in chief_orchestrate, falling back to Cloudflare 8B: %s", exc)
+        return orchestrator_chat(
+            system_prompt,
+            user_prompt,
+            json_mode=json_mode,
+            max_tokens=min(max_tokens, 900),
+        )
 
 
 # ---------------------------------------------------------------------------

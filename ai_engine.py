@@ -128,7 +128,30 @@ def _chat(
             if idx < len(models) - 1:
                 continue
             raise
-    raise RuntimeError(f"All Groq models failed: {last_err}")
+    # If all Groq models hit daily 100-RPD cap, seamlessly fall back to Cloudflare Workers AI (10,000 Neurons/day)!
+    try:
+        import orchestrator
+
+        cf = orchestrator._get_cloudflare_client()
+        if cf is not None:
+            cf_kwargs: dict[str, Any] = {
+                "model": settings.CLOUDFLARE_MODEL,
+                "temperature": max(temperature, 0.05),
+                "max_tokens": min(max_tokens, 1000),
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if json_mode:
+                cf_kwargs["response_format"] = {"type": "json_object"}
+            resp = cf.chat.completions.create(**cf_kwargs, timeout=12.0)
+            content = (resp.choices[0].message.content or "").strip()
+            if content:
+                return content
+    except Exception:
+        pass
+    raise RuntimeError(f"All Groq models + Cloudflare fallback failed: {last_err}")
 
 
 def _extract_json(raw: str) -> dict[str, Any]:
@@ -668,14 +691,22 @@ def build_reminder_digest(
     if graph_summary:
         ctx += f"KG: {jarvis_fast.compress_text(graph_summary, 200)}\n"
 
-    ans, _ = orchestrator.chief_orchestrate(
-        DIGEST_SYSTEM,
-        f"{ctx}\nPending Offers ({comp_stats['items']} packed, {comp_stats['saved_pct']}% compressed):\n{packed}",
-        role="ultra",
-        interactive=False,
-        json_mode=False,
-        max_tokens=1200,
-        temperature=0.25,
-        saved_chars=saved_chars,
-    )
-    return ans
+    try:
+        ans, _ = orchestrator.chief_orchestrate(
+            DIGEST_SYSTEM,
+            f"{ctx}\nPending Offers ({comp_stats['items']} packed, {comp_stats['saved_pct']}% compressed):\n{packed}",
+            role="ultra",
+            interactive=False,
+            json_mode=False,
+            max_tokens=1200,
+            temperature=0.25,
+            saved_chars=saved_chars,
+        )
+        return ans
+    except Exception:
+        # Zero-crash deterministic fallback if all 5 LLM providers are simultaneously rate-limited
+        lines = ["📋 <b>Jarvis Priority Digest (Direct Vault Fallback)</b>\n"]
+        for idx, t in enumerate(pending_tasks[:10], 1):
+            dl = f" · Deadline: {t['deadline']}" if t.get("deadline") else ""
+            lines.append(f"<b>{idx}. {t.get('offer_title') or 'Freebie'}</b>{dl}\n🔗 {t['tweet_url']}")
+        return "\n\n".join(lines)
