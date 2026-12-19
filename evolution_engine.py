@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 from typing import Any
 
 import ai_engine
@@ -111,14 +112,28 @@ EVOLVE_SYSTEM = (
     "- NEVER target Google Cloud / GCP $300 billing trials, paid Claude/OpenAI subscriptions, mobile games, wallpapers, or crypto/trading.\n"
     "- For 'cloud': prioritize lesser-known/startup Always-Free VPS, unlimited VPS, Oracle-style ARM/KVM/NAT free servers, Firebase Spark, indie PaaS.\n"
     "- For 'grants': ONLY hackathons/programs that explicitly grant free API tokens, GPU compute, or cloud credits.\n"
-    "- Keep each query concise (<140 chars), valid X search syntax with `-crypto -airdrop lang:en`.\n"
+    "- Keep each query concise (<140 chars), pure ASCII valid X search syntax with `-crypto -airdrop lang:en` (NEVER include `[agent|r=...]` or any label prefix!).\n"
     'Return ONLY JSON: {"mutations":[{"agent":"ai|cloud|vpn|hw|learn|grants","query":"valid X search query"}]}'
 )
 
+_LABEL_PREFIX_RE = re.compile(r"^(?:\s*\[[^\]]{1,32}\]\s*)+")
+
+
+def _sanitize_mutated_query(q: str) -> str:
+    """Strip hallucinated [agent|r=...] prefixes and normalize Unicode hyphens/quotes to ASCII for X search."""
+    cleaned = _LABEL_PREFIX_RE.sub("", (q or "").strip())
+    for ch in ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212"):
+        cleaned = cleaned.replace(ch, "-")
+    cleaned = cleaned.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
 
 def _is_valid_mutated_query(q: str) -> bool:
-    """Reject 8B-style hallucinated garbage, repeated words, or forbidden GCP $300 / paid-sub queries."""
-    low = (q or "").lower().strip()
+    """Reject 8B-style hallucinated garbage, [label] prefixes, repeated words, or forbidden GCP $300 / paid-sub queries."""
+    raw = (q or "").strip()
+    if raw.startswith("[") or "\u2011" in raw:
+        return False
+    low = raw.lower()
     if len(low) < 18 or len(low) > 190:
         return False
     bad_phrases = ("free ultra", "google cloud", "gcp", "vertex ai", "claude pro", "chatgpt plus", "wallpaper", "android game")
@@ -187,7 +202,7 @@ def evolve_strategies() -> dict[str, Any]:
 
     g_sum = graph_analyzer.get_cached_summary()
     p_sum = db.get_user_profile_summary()
-    top_lines = "\n".join(f"- [{r['agent_key']}|r={r['reward']:.2f}] {r['query']}" for r in top_strats)
+    top_lines = "\n".join(f"- agent={r['agent_key']} (reward {r['reward']:.2f}) -> {r['query']}" for r in top_strats)
 
     with db.get_conn() as conn:
         done_rows = conn.execute(
@@ -217,7 +232,7 @@ def evolve_strategies() -> dict[str, Any]:
         with db.get_conn() as conn:
             for m in mutations[:5]:
                 ak = str(m.get("agent") or "").strip().lower()
-                q = str(m.get("query") or "").strip()
+                q = _sanitize_mutated_query(str(m.get("query") or ""))
                 if ak in SEED_STRATEGIES and _is_valid_mutated_query(q):
                     cur = conn.execute(
                         """
