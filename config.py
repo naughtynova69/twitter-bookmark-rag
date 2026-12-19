@@ -36,7 +36,7 @@ class Settings:
     NVIDIA_NIM_BASE_URL: str = os.getenv("NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
     NVIDIA_NIM_API_KEY: str = os.getenv("NVIDIA_NIM_API_KEY", "").strip()
     NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b").strip()
-    NVIDIA_NIM_FAST_MODEL: str = os.getenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b").strip()
+    NVIDIA_NIM_FAST_MODEL: str = os.getenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
 
     # Google AI Studio ($0 no-billing: frontier Gemini 3.8/3.5 Flash + native multimodal)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()

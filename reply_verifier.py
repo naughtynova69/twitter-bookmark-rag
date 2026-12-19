@@ -30,6 +30,14 @@ REPLY_BAIT_TERMS = (
 REPLY_WORKING_TERMS = (
     "worked!", "it worked", "just claimed", "got the credit", "got $", "still working",
     "works for me", "worked for me", "claimed it", "redeemed", "legit!", "confirmed working",
+    "can confirm", "just got mine", "got my credit", "activated it", "works great", "worked great",
+    "successfully claimed", "vouch",
+)
+# Broader confirmation tokens used ONLY as a secondary gate when the LLM already voted 'working'
+_LLM_WORKING_EVIDENCE_RE = re.compile(
+    r"\b(work(?:s|ed|ing)|claim(?:ed)?|redeem(?:ed)?|got\s+(?:it|mine|my|the|\$)|"
+    r"activat(?:ed|es)|confirm(?:ed)?|legit|vouch|receiv(?:ed)?|signed\s+up|applied\s+code)\b",
+    re.IGNORECASE,
 )
 URGENT_TERMS = (
     "hurry", "before it's patched", "before patched", "limited spots", "first 100", "first 500",
@@ -211,8 +219,9 @@ VERIFY_REPLIES_SYSTEM = (
     "STRICT RULES:\n"
     "- verdict='bait' if tweet asks people to comment/follow/RT for a DM or replies call it fake/bait/no DM.\n"
     "- verdict='patched' if replies say it is expired, patched, fixed, dead, or out of stock.\n"
-    "- verdict='working' ONLY if ACTUAL REPLIES in the 'replies' array confirm it works / was claimed! If 'replies' is empty [], NEVER return 'working' — return 'unconfirmed'!\n"
-    "- verdict='unconfirmed' if replies are empty or do not explicitly confirm claiming it.\n"
+    "- verdict='working' ONLY if ACTUAL REPLIES in the 'replies' array explicitly confirm trying, claiming, redeeming, or verifying the offer! "
+    "NEVER return 'working' just because the tweet has a direct link, looks legit, or has neutral/unrelated/hype replies (e.g. 'waiting for X', 'cool', 'thanks', emojis).\n"
+    "- verdict='unconfirmed' if 'replies' is empty [] OR replies are neutral/off-topic and do not explicitly confirm claiming it.\n"
     "- urgency (1-10): 9-10 ONLY if replies confirm a limited-time SKU/credit/VPS/method likely to expire fast; 6-8 normal good deal; 1-3 bait/patched.\n"
     'Return ONLY JSON: {"items":[{"id":"<tweet_id>","verdict":"working|unconfirmed|patched|bait","reason":"short 6-14 word reason","urgency":1-10}]}'
 )
@@ -260,13 +269,17 @@ def verify_items_batch(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
                 verdict = str(row.get("verdict") or "unconfirmed").lower()
                 if verdict not in ("working", "unconfirmed", "patched", "bait"):
                     verdict = "unconfirmed"
-                # Hard guard: NEVER allow 'working' when there are 0 actual replies to confirm it!
-                if verdict == "working" and not (it.get("top_comments") or []):
+                # Hard guard: NEVER allow 'working' unless replies exist AND at least one reply has real confirmation evidence!
+                comments = it.get("top_comments") or []
+                reply_text = " ".join((c.get("text") or "") for c in comments)
+                reason_str = str(row.get("reason") or "")[:180].strip() or None
+                if verdict == "working" and (not comments or not _LLM_WORKING_EVIDENCE_RE.search(reply_text)):
                     verdict = "unconfirmed"
+                    reason_str = "No reply explicitly confirmed claiming or testing this yet"
                 urg = max(1, min(10, int(row.get("urgency") or (8 if verdict == "working" else 5))))
                 results[tid] = {
                     "reply_verdict": verdict,
-                    "verdict_reason": str(row.get("reason") or "")[:180].strip() or None,
+                    "verdict_reason": reason_str,
                     "urgency_score": urg,
                 }
         except Exception:

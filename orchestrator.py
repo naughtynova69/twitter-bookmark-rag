@@ -212,6 +212,53 @@ def gemini_chat(
 
 
 # ---------------------------------------------------------------------------
+# TIER 2a: NVIDIA NIM ($0 prototyping, ~40 RPM, no fixed daily RPD cap!)
+#   - Fast live chat / batch fallback: nvidia/nemotron-3.5-lightning-30b-a3b (~0.7s)
+#   - Deep synthesis: nvidia/nemotron-3-ultra-550b-a55b (~4.2s w/ thinking off)
+# ---------------------------------------------------------------------------
+def nim_chat(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    model: str | None = None,
+    json_mode: bool = False,
+    max_tokens: int = 1100,
+    temperature: float = 0.25,
+    enable_thinking: bool = False,
+    saved_chars: int = 0,
+    timeout_s: float = 5.0,
+) -> tuple[str, str] | None:
+    """Fast $0 NVIDIA NIM chat with strict timeout and thinking control."""
+    nim = _get_nim_client()
+    if nim is None:
+        return None
+    m = model or settings.NVIDIA_NIM_FAST_MODEL
+    t0 = time.perf_counter()
+    try:
+        kwargs: dict[str, Any] = {
+            "model": m,
+            "temperature": max(temperature, 0.05),
+            "max_tokens": max(max_tokens, 750) if enable_thinking else max_tokens,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": enable_thinking}},
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        resp = nim.chat.completions.create(**kwargs, timeout=timeout_s)
+        content = (resp.choices[0].message.content or "").strip()
+        if content:
+            ms = int((time.perf_counter() - t0) * 1000)
+            jarvis_fast.record_api_call("nvidia_nim", m, latency_ms=ms, saved_chars=saved_chars)
+            return content, f"nvidia_nim:{m}"
+    except Exception as exc:
+        logger.warning("NVIDIA NIM (%s) fallback: %s", m, exc)
+    return None
+
+
+# ---------------------------------------------------------------------------
 # TIER 2b & TIER 3: Chief Orchestrator (Gemini 3.8 Flash / Nemotron-3-Ultra)
 # ---------------------------------------------------------------------------
 def chief_orchestrate(
@@ -264,30 +311,17 @@ def chief_orchestrate(
         )
 
     def _try_nim() -> tuple[str, str] | None:
-        if nim is None:
-            return None
-        t_nim = time.perf_counter()
-        try:
-            kwargs: dict[str, Any] = {
-                "model": nim_model,
-                "temperature": max(temperature, 0.05),
-                "max_tokens": safe_max,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            }
-            if json_mode:
-                kwargs["response_format"] = {"type": "json_object"}
-            resp = nim.chat.completions.create(**kwargs)
-            content = (resp.choices[0].message.content or "").strip()
-            if content:
-                ms = int((time.perf_counter() - t_nim) * 1000)
-                jarvis_fast.record_api_call("nvidia_nim", nim_model, latency_ms=ms, saved_chars=saved_chars)
-                return content, f"nvidia_nim:{nim_model}"
-        except Exception as exc:
-            logger.warning("NVIDIA NIM (%s) fallback: %s", nim_model, exc)
-        return None
+        return nim_chat(
+            system_prompt,
+            user_prompt,
+            model=nim_model,
+            json_mode=json_mode,
+            max_tokens=safe_max,
+            temperature=temperature,
+            enable_thinking=not interactive,
+            saved_chars=saved_chars,
+            timeout_s=7.5 if interactive else 25.0,
+        )
 
     def _try_requesty() -> tuple[str, str] | None:
         if req is None or not allowed:

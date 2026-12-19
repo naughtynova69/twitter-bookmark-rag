@@ -1090,11 +1090,22 @@ class handler(BaseHTTPRequestHandler):
 
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length > 0 else b"{}"
+        update: dict[str, Any] = {}
         try:
             update = json.loads(raw.decode("utf-8"))
             handle_update(update)
         except Exception as exc:
             print(f"[webhook] error: {exc}", file=sys.stderr)
+            try:
+                msg_obj = update.get("message") or (update.get("callback_query") or {}).get("message") or {}
+                err_chat = (msg_obj.get("chat") or {}).get("id")
+                if err_chat and _is_authorized(err_chat):
+                    _send(
+                        err_chat,
+                        f"⚠️ Hit a temporary snag while answering that, Sir: <code>{_esc(str(exc)[:140])}</code>. Try again in a moment.",
+                    )
+            except Exception:
+                pass
 
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

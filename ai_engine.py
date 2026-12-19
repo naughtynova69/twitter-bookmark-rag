@@ -87,48 +87,69 @@ def _chat(
     temperature: float = 0.2,
     json_mode: bool = False,
     max_tokens: int = 900,
+    timeout_s: float = 12.0,
 ) -> str:
     """
-    Token-efficient Groq chat helper:
-    - Static system_prompt prefix maximizes Groq automatic prompt caching (50% discount).
-    - `reasoning_effort="low"` on gpt-oss cuts reasoning token burn while keeping accuracy.
-    - Automatic fallback chain + backoff on HTTP 429 rate limits.
+    Resilient multi-provider chat helper:
+    1) Primary: Groq (with automatic model fallback on 429/errors).
+    2) Fallback #1: NVIDIA NIM Nemotron-3.5-Lightning-30B (~0.7s, ~40 RPM, no fixed daily RPD cap!).
+    3) Fallback #2: Cloudflare Workers AI 8B (10,000 free Neurons/day).
     """
-    client = get_llm_client()
-    primary = settings.LLM_FAST_MODEL if tier == "fast" else settings.LLM_MODEL
-    pool = FAST_FALLBACKS if tier == "fast" else SMART_FALLBACKS
-    models = [primary] + [m for m in pool if m != primary]
-
     last_err: Exception | None = None
-    for idx, model in enumerate(models):
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "temperature": max(temperature, 1e-4),
-            "max_completion_tokens": max_tokens,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        if "gpt-oss" in model:
-            kwargs["reasoning_effort"] = "low"
-        if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-        try:
-            resp = client.chat.completions.create(**kwargs)
-            return (resp.choices[0].message.content or "").strip()
-        except RateLimitError as exc:
-            last_err = exc
-            if idx < len(models) - 1:
-                time.sleep(0.5 * (idx + 1))
+    if settings.LLM_API_KEY:
+        client = get_llm_client()
+        primary = settings.LLM_FAST_MODEL if tier == "fast" else settings.LLM_MODEL
+        pool = FAST_FALLBACKS if tier == "fast" else SMART_FALLBACKS
+        models = [primary] + [m for m in pool if m != primary]
+
+        for idx, model in enumerate(models):
+            kwargs: dict[str, Any] = {
+                "model": model,
+                "temperature": max(temperature, 1e-4),
+                "max_completion_tokens": max_tokens,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            if "gpt-oss" in model:
+                kwargs["reasoning_effort"] = "low"
+            if json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
+            try:
+                resp = client.chat.completions.create(**kwargs, timeout=timeout_s)
+                content = (resp.choices[0].message.content or "").strip()
+                if content:
+                    return content
+            except RateLimitError as exc:
+                last_err = exc
+                if idx < len(models) - 1:
+                    time.sleep(0.35 * (idx + 1))
                 continue
-            raise
-        except Exception as exc:
-            last_err = exc
-            if idx < len(models) - 1:
+            except Exception as exc:
+                last_err = exc
                 continue
-            raise
-    # If all Groq models hit daily 100-RPD cap, seamlessly fall back to Cloudflare Workers AI (10,000 Neurons/day)!
+
+    # Fallback #1: NVIDIA NIM Nemotron-3.5-Lightning-30B (~0.7s, ~40 RPM, no 100 RPD cap!)
+    try:
+        import orchestrator
+
+        nim_hit = orchestrator.nim_chat(
+            system_prompt,
+            user_prompt,
+            model=settings.NVIDIA_NIM_FAST_MODEL,
+            json_mode=json_mode,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            enable_thinking=False,
+            timeout_s=min(timeout_s, 8.0),
+        )
+        if nim_hit is not None:
+            return nim_hit[0]
+    except Exception as exc:
+        last_err = exc
+
+    # Fallback #2: Cloudflare Workers AI (10,000 free Neurons/day)
     try:
         import orchestrator
 
@@ -145,13 +166,13 @@ def _chat(
             }
             if json_mode:
                 cf_kwargs["response_format"] = {"type": "json_object"}
-            resp = cf.chat.completions.create(**cf_kwargs, timeout=12.0)
+            resp = cf.chat.completions.create(**cf_kwargs, timeout=min(timeout_s, 8.0))
             content = (resp.choices[0].message.content or "").strip()
             if content:
                 return content
-    except Exception:
-        pass
-    raise RuntimeError(f"All Groq models + Cloudflare fallback failed: {last_err}")
+    except Exception as exc:
+        last_err = exc
+    raise RuntimeError(f"All Groq + NVIDIA NIM + Cloudflare fallbacks failed: {last_err}")
 
 
 def _extract_json(raw: str) -> dict[str, Any]:
@@ -619,6 +640,8 @@ def rag_answer(
             saved_chars=saved_chars,
         )
     else:
+        # Strict <6s live Telegram budget (Vercel Hobby 10s limit):
+        # 1) Gemini 3.5 Flash (3.5s fail-fast) -> 2) NVIDIA NIM Lightning 30B (~0.7s, 40 RPM) -> 3) Groq/CF
         gem_hit = orchestrator.gemini_chat(
             RAG_SYSTEM,
             prompt,
@@ -628,26 +651,41 @@ def rag_answer(
             temperature=0.25,
             thinking_budget=0,
             saved_chars=saved_chars,
-            timeout_s=5.0,
+            timeout_s=3.5,
         )
         if gem_hit is not None:
             ans, provider = gem_hit
         else:
-            t0 = time.perf_counter()
-            ans = _chat(
+            nim_hit = orchestrator.nim_chat(
                 RAG_SYSTEM,
                 prompt,
-                tier="smart",
-                temperature=0.25,
+                model=settings.NVIDIA_NIM_FAST_MODEL,
+                json_mode=False,
                 max_tokens=1100,
-            )
-            provider = f"groq:{settings.LLM_MODEL}"
-            jarvis_fast.record_api_call(
-                "groq",
-                settings.LLM_MODEL,
-                latency_ms=int((time.perf_counter() - t0) * 1000),
+                temperature=0.25,
+                enable_thinking=False,
                 saved_chars=saved_chars,
+                timeout_s=4.0,
             )
+            if nim_hit is not None:
+                ans, provider = nim_hit
+            else:
+                t0 = time.perf_counter()
+                ans = _chat(
+                    RAG_SYSTEM,
+                    prompt,
+                    tier="smart",
+                    temperature=0.25,
+                    max_tokens=1100,
+                    timeout_s=4.5,
+                )
+                provider = f"groq:{settings.LLM_MODEL}"
+                jarvis_fast.record_api_call(
+                    "groq",
+                    settings.LLM_MODEL,
+                    latency_ms=int((time.perf_counter() - t0) * 1000),
+                    saved_chars=saved_chars,
+                )
 
     if not has_history and bookmarks:
         ttl = 15 if any(k in question.lower() for k in ("latest", "today", "24h", "fresh")) else 60
