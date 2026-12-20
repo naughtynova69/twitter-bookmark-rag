@@ -76,10 +76,14 @@ jobs:
           VERIFY_OFFER_PAGES: 'true'
         run: |
           python scout_agents.py --agent "${{ inputs.agent || 'all' }}"
-          python account_registry.py --poll 16
-          python sync_bookmarks.py --enrich-comments 10
-          python reply_verifier.py --backfill 20
-          python graph_analyzer.py
-          python profile_engine.py
-          python outreach_copilot.py --limit 6
-          python evolution_engine.py
+          python account_registry.py --poll 10
+          python sync_bookmarks.py --enrich-comments 6
+          python reply_verifier.py --backfill 12
+          python outreach_copilot.py --limit 4
+          # Run heavier KG + profile + evolution passes every 4h (UTC hour % 4 == 0) to cut runtime by ~60%
+          UTC_H=$(date -u +%H)
+          if [ $((10#$UTC_H % 4)) -eq 0 ] || [ "${{ inputs.agent }}" != "all" ]; then
+            python graph_analyzer.py
+            python profile_engine.py
+            python evolution_engine.py
+          fi

@@ -1,9 +1,8 @@
 name: 10-Min X Home Timeline Rolling-Wheel Harvester
 
 on:
-  schedule:
-    # Fast rolling-wheel scan of Vijay's X 'For You' + 'Following' timeline every 10 minutes
-    - cron: '*/10 * * * *'
+  # Consolidated into sync.yml (dispatched every 30m by Cloudflare Worker) to eliminate duplicate runner bootups.
+  # Keep manual dispatch available anytime for on-demand timeline sweeps.
   workflow_dispatch:
 
 concurrency:
