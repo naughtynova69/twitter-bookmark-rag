@@ -274,6 +274,13 @@ async def poll_top_accounts(batch_size: int = 8) -> dict[str, int]:
             if any(k in msg for k in ("429", "403", "401", "rate limit", "locked", "challenge")):
                 print(f"[radar] X circuit breaker TRIPPED on @{handle}: {exc}", file=sys.stderr)
                 break
+            if any(k in msg for k in ("does not exist", "suspended", "not found")):
+                with db.get_conn() as conn:
+                    conn.execute(
+                        "UPDATE tracked_accounts SET tier = 'MUTED', last_checked_at = NOW() WHERE handle = %s",
+                        (handle,),
+                    )
+                    conn.commit()
             print(f"[radar] skipped @{handle}: {exc}", file=sys.stderr)
 
     return {"polled": polled, "new_items": new_items, "flash_ready": flash_ready}

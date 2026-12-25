@@ -359,55 +359,70 @@ def verify_offer_page(offer_title: str, url: str, page_text: str) -> dict[str, A
 
 
 SCOUT_PROMPTS = {
+    "timeline_deals": (
+        "You are Vijay's STRICT Deal-Only Timeline Filter. Your ONLY job is to keep concrete, claimable $0 DEALS / FREEBIES / CREDITS / GRANTS.\n"
+        "SET f=true AND score 8-10 ONLY IF the tweet provides an explicit, actionable offer Vijay can actually CLAIM right now:\n"
+        "  1) Free AI/LLM/GPU API credits, free tokens, or $0-out-of-pocket promo codes/vouchers (or $1 refundable hold / debit card verification)\n"
+        "  2) Always-free or startup/indie free VPS, free cloud tier (NOT GCP $300 billing), or generous free dev hosting\n"
+        "  3) Free developer starter trials, giveaways, student/OSS perks, or hackathons/grants awarding free API tokens/compute/cash\n"
+        "STRICTLY SET f=false AND score 0-3 (DROP!) for ALL non-deal tweets:\n"
+        "  - Jokes, memes, quotes, personal opinions, hot takes, commentary, pricing breakdowns\n"
+        "  - AI model announcements, benchmarks, coding agent comparisons, research papers, MCP demos, or GitHub repos WITHOUT a free credit/VPS/coupon/grant offer\n"
+        "  - Paid-only subscriptions or discounts ($5/mo, % off), existing Claude Pro/ChatGPT Plus subscriber perks, GCP $300 billing trials\n"
+        "  - Hiring posts, leaks, jailbreak scripts, browser games, wallpapers, crypto/airdrop engagement bait\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"ai_credits|vps|cloud_credits|grant|coupon|freebie",'
+        '"t":"4-9 word deal title","s":"1-sentence value + how to claim","steps":["claim step"],"d":"deadline or null","p":"high|medium|low",'
+        '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
+    ),
     "ai": (
-        "You are Agent 1 (AI & Frontier Models Hunter) for Vijay.\n"
-        "Find genuinely worthwhile new AI models, open-weight releases, free LLM/GPU API credits, AI coding agents, "
-        "MCP servers, and free AI pro trials. Strictly reject crypto scams, hype threads, and paid ads.\n"
-        "Score 0-10 (8-10 = major new AI release, real free API/GPU credits, or killer open-source AI tool; 0-6 = noise).\n"
-        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"ai_credits|ai_model|ai_tool|mcp",'
+        "You are Agent 1 (AI Freebies, API Credits & Frontier Free Tiers Hunter) for Vijay.\n"
+        "Score 8-10 AND set f=true ONLY for concrete, claimable FREE AI value: free API/GPU credits, free inference endpoints, "
+        "$0-out-of-pocket pro trials/coupons, student/dev credit packs, or zero-cost local/open LLM tools giving real free usage.\n"
+        "STRICTLY score 0-4 (f=false) for pure hype threads, memes, benchmarks, paid subscriptions ($5/mo+), Claude/OpenAI paid-sub-only offers, and crypto scams.\n"
+        'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"ai_credits|ai_tool|coupon",'
         '"t":"4-9 word title","s":"1-sentence takeaway","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
         '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
     ),
     "cloud": (
         "You are Agent 2 (VPS, Cloud & Hosting Deals Hunter) for Vijay.\n"
-        "Find genuinely worthwhile free or dirt-cheap VPS deals, $0 cloud credits (AWS/GCP/Azure/Oracle/Cloudflare/Vercel/Neon/Hetzner/RackNerd), "
-        "free domains, student cloud packs, and generous free hosting tiers. Reject scams/spam.\n"
-        "Score 0-10 (8-10 = real free/cheap VPS, cloud credits, or generous free tier; 0-6 = noise).\n"
+        "Score 8-10 AND set f=true ONLY for real Always-Free / startup / indie free VPS, KVM/NAT/ARM servers, $0 cloud credits "
+        "(Oracle/Cloudflare/Vercel/Neon/Railway/Modal/Firebase Spark — EXCLUDE GCP $300 billing), free domains, or genuine free hosting tiers.\n"
+        "Score 0-4 (f=false) for general DevOps articles, self-hosting discussions without a deal/free server, and overpriced hosting ads.\n"
         'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"vps|cloud_credits|hosting|domain",'
         '"t":"4-9 word title","s":"1-sentence deal summary","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
         '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
     ),
     "vpn": (
         "You are Agent 3 (VPN, Privacy & Network Deals Hunter) for Vijay.\n"
-        "Find genuinely worthwhile free or cheap VPN deals (Mullvad, Proton, Windscribe, Tailscale, WireGuard, Cloudflare WARP, "
-        "student/promo VPN offers), free proxy/tunneling tools, and privacy/security deals. Reject shady/scam VPN spam.\n"
-        "Score 0-10 (8-10 = trustworthy free/cheap VPN deal or top open-source networking/privacy tool; 0-6 = noise).\n"
+        "Score 8-10 AND set f=true ONLY for real free/promo VPN deals (Proton, Windscribe, Mullvad, Tailscale, Headscale, Cloudflare WARP, "
+        "promo vouchers) or zero-cost self-hosted tunneling/privacy freebies.\n"
+        "Score 0-4 (f=false) for generic privacy news, opinions, or shady/paid-only VPN ads.\n"
         'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"vpn|privacy|network|security",'
         '"t":"4-9 word title","s":"1-sentence summary","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
         '"kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'
     ),
     "hw": (
-        "You are Agent 4 (Hardware, IoT & Embedded Scout) for Vijay.\n"
-        "Find worthwhile hardware/IoT/embedded engineering gems: ESP32, Raspberry Pi, STM32, FPGA, RISC-V, robotics, "
-        "GPU/dev-kit deals or giveaways, PCB/electronics freebies, and open-source firmware/edge AI hardware.\n"
-        "Score 0-10 (8-10 = high-signal hardware/IoT project, dev-kit deal, or open-source robotics/embedded release; 0-6 = fluff).\n"
+        "You are Agent 4 (Hardware, IoT & Embedded Freebies/Deals Scout) for Vijay.\n"
+        "Score 8-10 AND set f=true ONLY for real free dev-kits, hardware/PCB/GPU giveaways, student/research hardware grants, "
+        "free CAD/firmware tools, or steep verified hardware/SBC discounts/freebies.\n"
+        "Score 0-4 (f=false) for generic hardware news, showcase videos, or ordinary project blogs without a freebie/deal/grant.\n"
         'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"hardware|iot|robotics|embedded|gpu",'
         '"t":"4-9 word title","s":"1-sentence technical takeaway","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
         '"kg":[["PROVIDES|HOSTED_ON|MENTIONS","short entity"]]}]}'
     ),
     "learn": (
-        "You are Agent 5 (SWE, Systems & Learning Foundations Scout) for Vijay.\n"
-        "Find worthwhile free engineering courses, MIT/Stanford/CMU lectures, systems/distributed/compiler/OS/AI deep-dives, "
-        "free technical books, research fellowships/internships, and open-source SWE tools.\n"
-        "Score 0-10 (8-10 = top free course/book, fellowship, or deep engineering resource; 0-6 = fluff).\n"
+        "You are Agent 5 (Free SWE Courses, Fellowships & Dev Packs Scout) for Vijay.\n"
+        "Score 8-10 AND set f=true ONLY for genuinely free top-tier courses (MIT/Stanford/CMU), free technical books, "
+        "funded research fellowships/internships, or free student/developer license packs.\n"
+        "Score 0-4 (f=false) for generic blog posts, paid courses without a 100%-free coupon, or shallow tips.\n"
         'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"course|systems|fellowship|book|swe",'
         '"t":"4-9 word title","s":"1-sentence takeaway","steps":["short step"],"d":"deadline or null","p":"high|medium|low",'
         '"kg":[["PROVIDES|HOSTED_ON|MENTIONS","short entity"]]}]}'
     ),
     "grants": (
         "You are Agent 6 (Token-Granting Hackathons & Research Grants Hunter) for Vijay (CS undergrad & part-time AI/systems researcher).\n"
-        "ONLY score >= 7 if the hackathon or grant program EXPLICITLY provides free API tokens, GPU compute, cloud credits, or cash/hardware grants.\n"
-        "STRICTLY score 0-3 (reject) any hackathon or event that does NOT give free tokens, credits, or grants.\n"
+        "ONLY score >= 8 AND set f=true if the hackathon or grant program EXPLICITLY provides free API tokens, GPU compute, cloud credits, or cash/hardware grants.\n"
+        "STRICTLY score 0-3 (f=false) any hackathon or event that does NOT give free tokens, credits, or grants.\n"
         'Return ONLY JSON: {"items":[{"id":"<tweet_id>","score":0-10,"f":bool,"c":"hackathon|grant|research_credits",'
         '"t":"4-9 word title","s":"1-sentence summary of free tokens/credits provided","steps":["how to apply/claim"],'
         '"d":"deadline or null","p":"high|medium|low","kg":[["PROVIDES|REQUIRES|HOSTED_ON","short entity"]]}]}'

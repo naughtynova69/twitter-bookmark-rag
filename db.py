@@ -314,7 +314,8 @@ def list_for_you(limit: int = 8, offset: int = 0) -> list[dict[str, Any]]:
            reply_verdict, verdict_reason, urgency_score,
            personal_score, worthwhile_score, source, category, tweet_url, urls, created_at, bookmarked_at
     FROM bookmarks
-    WHERE status NOT IN ('done', 'ignored', 'expired')
+    WHERE is_freebie = TRUE
+      AND status NOT IN ('done', 'ignored', 'expired')
       AND live_status <> 'expired'
       AND reply_verdict NOT IN ('bait', 'patched')
     ORDER BY
@@ -766,7 +767,7 @@ def list_by_source(source: str, limit: int = 12, offset: int = 0) -> list[dict[s
            deadline, priority, status, live_status, page_summary, top_comments,
            worthwhile_score, personal_score, category, tweet_url, urls, bookmarked_at
     FROM bookmarks
-    WHERE source = %s AND live_status <> 'expired' AND status <> 'ignored'
+    WHERE source = %s AND is_freebie = TRUE AND live_status <> 'expired' AND status <> 'ignored'
     ORDER BY personal_score DESC, bookmarked_at DESC
     LIMIT %s OFFSET %s;
     """

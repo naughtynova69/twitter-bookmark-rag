@@ -151,10 +151,11 @@ def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
                    personal_score, worthwhile_score, source, category, tweet_url, urls, created_at, bookmarked_at
             FROM bookmarks
             WHERE notified = FALSE
+              AND is_freebie = TRUE
+              AND worthwhile_score >= 8
               AND status NOT IN ('done', 'ignored', 'expired')
               AND live_status <> 'expired'
               AND reply_verdict NOT IN ('bait', 'patched')
-              AND (is_freebie = TRUE OR worthwhile_score >= 8)
               AND COALESCE(created_at, bookmarked_at) >= NOW() - INTERVAL '7 days'
             ORDER BY COALESCE(created_at, bookmarked_at) DESC
             LIMIT 60
@@ -165,7 +166,7 @@ def _fetch_ranked_worthwhile_deals(limit: int = 12) -> list[dict[str, Any]]:
     for r in rows:
         item = dict(r)
         score = reply_verifier.compute_deal_priority_score(item)
-        if score < 6.8:
+        if score < 7.4:
             continue
         days_left = reply_verifier.days_until_deadline(item.get("deadline"))
         if not _is_fresh_enough_for_alert(item, score, days_left):
@@ -224,8 +225,10 @@ def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
         blob = f"{item.get('offer_title','')} {item.get('text','')}"
         if (
             rv == "bait"
+            or not item.get("is_freebie")
             or reply_verifier.is_excluded_paid_subscription(blob)
             or reply_verifier.is_irrelevant_consumer_noise(blob)
+            or reply_verifier.is_non_deal_chatter(blob)
         ):
             blocked_bait += 1
             continue
@@ -234,7 +237,7 @@ def build_overnight_7am_report(hours: int = 8) -> dict[str, Any]:
             continue
 
         score = reply_verifier.compute_deal_priority_score(item)
-        if score < 6.8:
+        if score < 7.4:
             continue
         days_left = reply_verifier.days_until_deadline(item.get("deadline"))
         if not _is_fresh_enough_for_alert(item, score, days_left):

@@ -53,8 +53,20 @@ PAID_SUB_EXCLUSION_PATTERNS = (
     r"\bfor\s+(claude\s+(pro|max)|chatgpt\s+(plus|pro))\s+subscribers?\b",
     r"\b(google\s+cloud|gcp|vertex\s+ai)\s+(\$300|300\s*\$|300\s+free\s+credits?|free\s+trial\s+billing)\b",
     r"\b\$300\s+(free\s+)?(google\s+cloud|gcp|vertex\s+ai)\s+(credits?|trial)\b",
+    r"\b(?:only\s+)?\$\s*(?:[3-9]|[1-9]\d+)\s*(?:/|per\s+)?(?:mo|month|yr|year)\b",
+    r"\b(?:3[- ]month|first\s+\d+\s+months?)\s+\$\s*\d+\s*(?:deal|plan|offer|on\s+iphone)\b",
 )
 PAID_SUB_REGEXES = [re.compile(p, re.IGNORECASE) for p in PAID_SUB_EXCLUSION_PATTERNS]
+
+# Pure non-deal chatter / hiring / pricing comparisons / memes that must never pollute timeline deals
+NON_DEAL_CHATTER_PATTERNS = (
+    r"\bwe'?re\s+hiring\b",
+    r"\bremote\s+sprint\s+for\s+an?\s+ml\s+engineer\b",
+    r"\b(pricing\s+breakdown|per\s+million\s+tokens?|input\s+\d+\s*元\s*output)\b",
+    r"\bprompt\s+injection\b.*\bgithub\s+repo\b",
+    r"\b(?:would\s+you\s+save|drowning\s+question|rome\s+wasn'?t\s+built)\b",
+)
+NON_DEAL_CHATTER_REGEXES = [re.compile(p, re.IGNORECASE) for p in NON_DEAL_CHATTER_PATTERNS]
 
 # Consumer noise & irrelevant fluff (Vijay wants SWE / AI / VPS / Infra / Hardware / Grants ONLY)
 CONSUMER_NOISE_PATTERNS = (
@@ -81,6 +93,11 @@ def is_excluded_paid_subscription(text: str) -> bool:
 def is_irrelevant_consumer_noise(text: str) -> bool:
     """Reject mobile games, wallpaper apps, OS skins, crypto/trading setups, and non-SWE consumer fluff."""
     return any(rx.search(text or "") for rx in CONSUMER_NOISE_REGEXES)
+
+
+def is_non_deal_chatter(text: str) -> bool:
+    """Reject hiring ads, memes, pricing breakdowns, and clear non-deal chatter."""
+    return any(rx.search(text or "") for rx in NON_DEAL_CHATTER_REGEXES)
 
 
 def days_until_deadline(deadline_str: str | None) -> float | None:
@@ -135,7 +152,7 @@ def compute_deal_priority_score(item: dict[str, Any]) -> float:
     Returns 0.0 if excluded (paid Claude/OpenAI sub required, bait, or patched).
     """
     txt = f"{item.get('offer_title') or ''} {item.get('offer_summary') or ''} {item.get('text') or ''}"
-    if is_excluded_paid_subscription(txt) or is_irrelevant_consumer_noise(txt):
+    if is_excluded_paid_subscription(txt) or is_irrelevant_consumer_noise(txt) or is_non_deal_chatter(txt):
         return 0.0
     if (item.get("reply_verdict") or "") in ("bait", "patched"):
         return 0.0

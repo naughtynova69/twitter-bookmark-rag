@@ -192,7 +192,7 @@ async def run_one_agent(
     agent_id = cfg["id"]
     tuning = self_architect.get_tuning()
     strategy = evolution_engine.pick_strategy(key, source_type="x", epsilon=float(tuning["explore_epsilon"]))
-    min_score = int(tuning["min_score"])
+    min_score = max(8, int(tuning["min_score"]))
     x_query = strategy["query"] if strategy else ""
     strategy_id = strategy["id"] if strategy else None
 
@@ -246,10 +246,11 @@ async def run_one_agent(
         scored = ai_engine.score_scout_batch(fresh, agent_role=key)
         kept_records: list[dict[str, Any]] = []
 
-        # Fetch top replies for top X candidates so reply_verifier can detect bait vs. working methods!
+        # Require genuine claimable deals/freebies (is_freebie=True) AND worthwhile_score >= min_score (8+)
         x_kept_candidates = [
             t for t in fresh
-            if scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score
+            if scored[t["tweet_id"]].get("is_freebie") is True
+            and scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score
             and str(t["tweet_id"]).isdigit()
         ]
         if client is not None and x_kept_candidates and not _X_CIRCUIT_OPEN:
@@ -260,14 +261,22 @@ async def run_one_agent(
         import account_registry
         import reply_verifier
 
-        verdicts = reply_verifier.verify_items_batch([t for t in fresh if scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score])
+        verdicts = reply_verifier.verify_items_batch([
+            t for t in fresh
+            if scored[t["tweet_id"]].get("is_freebie") is True
+            and scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score
+        ])
 
         for t in fresh:
             s = scored[t["tweet_id"]]
-            if s.get("worthwhile_score", 0) < min_score:
+            if not s.get("is_freebie") or s.get("worthwhile_score", 0) < min_score:
                 continue
             blob = f"{s.get('offer_title','')} {s.get('offer_summary','')} {t.get('text','')}"
-            if reply_verifier.is_excluded_paid_subscription(blob) or reply_verifier.is_irrelevant_consumer_noise(blob):
+            if (
+                reply_verifier.is_excluded_paid_subscription(blob)
+                or reply_verifier.is_irrelevant_consumer_noise(blob)
+                or reply_verifier.is_non_deal_chatter(blob)
+            ):
                 continue
             v = verdicts.get(t["tweet_id"]) or {"reply_verdict": "unconfirmed", "verdict_reason": None, "urgency_score": 6}
             if v["reply_verdict"] in ("bait", "patched"):
@@ -371,11 +380,11 @@ async def run_scouts(agent_choice: str = "all", notify: bool = True) -> dict[str
 
     for k in keys:
         if k in AGENTS:
-            stats, candidates = await run_one_agent(client, k, min_score=7)
+            stats, candidates = await run_one_agent(client, k, min_score=8)
             out[AGENTS[k]["id"]] = stats
             all_alerts.extend(candidates)
 
-    # Smart Alert Cap: send only top MAX_INSTANT_ALERTS_PER_SWEEP gems to Telegram (zero spam!)
+    # Smart Alert Cap: send only top MAX_INSTANT_ALERTS_PER_SWEEP genuine freebies/deals (zero non-deal chatter!)
     if notify and all_alerts:
         all_alerts.sort(
             key=lambda r: (
@@ -385,21 +394,8 @@ async def run_scouts(agent_choice: str = "all", notify: bool = True) -> dict[str
             ),
             reverse=True,
         )
-        for rec in all_alerts[:MAX_INSTANT_ALERTS_PER_SWEEP]:
-            cfg = rec.get("_agent_cfg") or {"emoji": "🎯", "name": "Cloud Agent"}
-            if rec.get("is_freebie"):
-                ok = await sync_bookmarks.send_telegram_alert(rec)
-            else:
-                tweet_snip = (rec.get("text") or "").strip()[:420]
-                ext_links = [u for u in (rec.get("urls") or []) if "x.com" not in u and "twitter.com" not in u][:2]
-                links_line = ("\n🔗 Links: " + " | ".join(ext_links)) if ext_links else ""
-                ok = await sync_bookmarks.send_telegram_text(
-                    f"{cfg['emoji']} {cfg['name']} [{rec['worthwhile_score']}/10]\n\n"
-                    f"{rec['offer_title']}\n"
-                    f"📝 @{rec.get('author_handle','?')}:\n{tweet_snip}{links_line}\n\n"
-                    f"Takeaway: {rec['offer_summary']}\n"
-                    f"🔗 {rec['tweet_url']}"
-                )
+        for rec in [r for r in all_alerts if r.get("is_freebie")][:MAX_INSTANT_ALERTS_PER_SWEEP]:
+            ok = await sync_bookmarks.send_telegram_alert(rec)
             if ok:
                 db.mark_notified([rec["tweet_id"]])
                 out[rec["source"]]["notified"] += 1

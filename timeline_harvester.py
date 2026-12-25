@@ -123,7 +123,7 @@ async def _fetch_feed_batch(client: Any, feed: str, count: int = 35) -> list[dic
     return out
 
 
-async def run_timeline_harvest(count: int = 20, min_score: int = 7, verify_pages: bool = True) -> dict[str, int]:
+async def run_timeline_harvest(count: int = 25, min_score: int = 8, verify_pages: bool = True) -> dict[str, int]:
     """
     Rolling-Wheel X Home Timeline ('For You' + 'Following') Harvester:
     1) Pulls latest batch from both feeds (read-only).
@@ -209,9 +209,13 @@ async def run_timeline_harvest(count: int = 20, min_score: int = 7, verify_pages
         )
         return {"pulled": len(unique_items), "unseen": len(unseen), "prefiltered": 0, "kept": 0}
 
-    # Batched LLM scoring (Groq 20B, 0 Requesty calls!)
-    scored = ai_engine.score_scout_batch(candidates, agent_role="ai")
-    winners = [t for t in candidates if scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score]
+    # Strict deal-only LLM scoring for Home Timeline (0 Requesty calls; rejects AI news/memes/chatter!)
+    scored = ai_engine.score_scout_batch(candidates, agent_role="timeline_deals")
+    winners = [
+        t for t in candidates
+        if scored[t["tweet_id"]].get("is_freebie") is True
+        and scored[t["tweet_id"]].get("worthwhile_score", 0) >= min_score
+    ]
 
     # Fetch top 4 replies + login-free thread unroll (via RustScrapling) for high-signal winners!
     import rscr_client
@@ -238,8 +242,14 @@ async def run_timeline_harvest(count: int = 20, min_score: int = 7, verify_pages
 
     for t in winners:
         s = scored[t["tweet_id"]]
+        if not s.get("is_freebie"):
+            continue
         blob = f"{s.get('offer_title','')} {s.get('offer_summary','')} {t.get('text','')}"
-        if reply_verifier.is_excluded_paid_subscription(blob) or reply_verifier.is_irrelevant_consumer_noise(blob):
+        if (
+            reply_verifier.is_excluded_paid_subscription(blob)
+            or reply_verifier.is_irrelevant_consumer_noise(blob)
+            or reply_verifier.is_non_deal_chatter(blob)
+        ):
             continue
         v = verdicts.get(t["tweet_id"]) or {"reply_verdict": "unconfirmed", "verdict_reason": None, "urgency_score": 6}
         if v["reply_verdict"] in ("bait", "patched"):
@@ -297,8 +307,8 @@ async def run_timeline_harvest(count: int = 20, min_score: int = 7, verify_pages
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Rolling-Wheel X Home Timeline Harvester (For You + Following)")
-    parser.add_argument("--count", type=int, default=20)
-    parser.add_argument("--min-score", type=int, default=7)
+    parser.add_argument("--count", type=int, default=25)
+    parser.add_argument("--min-score", type=int, default=8)
     parser.add_argument("--no-verify", action="store_true")
     args = parser.parse_args()
     res = asyncio.run(run_timeline_harvest(count=args.count, min_score=args.min_score, verify_pages=not args.no_verify))

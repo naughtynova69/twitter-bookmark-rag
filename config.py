@@ -23,7 +23,7 @@ class Settings:
     REQUESTY_BASE_URL: str = os.getenv("REQUESTY_BASE_URL", "https://router.requesty.ai/v1").strip()
     REQUESTY_API_KEY: str = os.getenv("REQUESTY_API_KEY", "").strip()
     REQUESTY_ORCHESTRATOR_MODEL: str = os.getenv(
-        "REQUESTY_ORCHESTRATOR_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"
+        "REQUESTY_ORCHESTRATOR_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"
     ).strip()
     REQUESTY_LIGHTNING_MODEL: str = os.getenv(
         "REQUESTY_LIGHTNING_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"
@@ -32,16 +32,16 @@ class Settings:
     REQUESTY_DAILY_CAP: int = int(os.getenv("REQUESTY_DAILY_CAP", "180"))
     REQUESTY_CRON_CAP: int = int(os.getenv("REQUESTY_CRON_CAP", "145"))
 
-    # NVIDIA NIM ($0 developer prototyping pool, OpenAI-compatible)
+    # NVIDIA NIM ($0 developer prototyping pool, ~40 RPM, no fixed RPD cap)
     NVIDIA_NIM_BASE_URL: str = os.getenv("NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
     NVIDIA_NIM_API_KEY: str = os.getenv("NVIDIA_NIM_API_KEY", "").strip()
-    NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "nvidia/nemotron-3-ultra-550b-a55b").strip()
+    NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "qwen/qwen4-35b-a3b").strip()
     NVIDIA_NIM_FAST_MODEL: str = os.getenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
 
-    # Google AI Studio ($0 no-billing: frontier Gemini 3.8/3.5 Flash + native multimodal)
+    # Google AI Studio ($0 no-billing: frontier Gemini 2.5/3.5/3.8 Flash + native multimodal)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
-    GEMINI_CHIEF_MODEL: str = os.getenv("GEMINI_CHIEF_MODEL", "gemini-3.8-flash").strip()
+    GEMINI_CHIEF_MODEL: str = os.getenv("GEMINI_CHIEF_MODEL", "gemini-2.5-flash").strip()
     BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "10"))
 
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()

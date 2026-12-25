@@ -213,8 +213,8 @@ def gemini_chat(
 
 # ---------------------------------------------------------------------------
 # TIER 2a: NVIDIA NIM ($0 prototyping, ~40 RPM, no fixed daily RPD cap!)
-#   - Fast live chat / batch fallback: nvidia/nemotron-3.5-lightning-30b-a3b (~0.7s)
-#   - Deep synthesis: nvidia/nemotron-3-ultra-550b-a55b (~4.2s w/ thinking off)
+#   - Fast live chat / batch fallback: nvidia/nemotron-3.5-lightning-30b-a3b (~0.4s)
+#   - Deep synthesis: qwen/qwen4-35b-a3b (~0.5s w/ thinking off)
 # ---------------------------------------------------------------------------
 def nim_chat(
     system_prompt: str,
@@ -275,15 +275,15 @@ def chief_orchestrate(
     """
     Budget-guarded Chief Orchestrator:
     - interactive=True  (live Telegram /deep on Vercel):
-        1) Google AI Studio gemini-3.8-flash (5.5s, 1M ctx, frontier quality!)
-        2) NVIDIA NIM nemotron-3-ultra-550b (2.7s)
-        3) Requesty nemotron-3-ultra-550b (daily 180/200 cap)
-        4) Groq qwen3.8-27b / gpt-oss-120b
-    - interactive=False (background GitHub Actions crons):
-        1) Requesty nemotron-3-ultra-550b (resetting 200/day pool!)
-        2) Google AI Studio gemini-3.8-flash
-        3) NVIDIA NIM nemotron-3-ultra-550b
-        4) Groq qwen3.8-27b / gpt-oss-120b
+        1) NVIDIA NIM qwen/qwen4-35b-a3b (~0.5s, 40 RPM)
+        2) Google AI Studio gemini-2.5-flash
+        3) Requesty nemotron-3.5-lightning-30b (daily 180/200 cap)
+        4) Groq gpt-oss-120b / Cloudflare 8B
+    - interactive=False (background GitHub Actions crons — zero 404/503 stall):
+        1) NVIDIA NIM qwen/qwen4-35b-a3b (no daily RPD cap!)
+        2) Requesty nemotron-3.5-lightning-30b (resetting 200/day pool)
+        3) Google AI Studio gemini-2.5-flash
+        4) Groq gpt-oss-120b / Cloudflare 8B
     """
     req = _get_requesty_client()
     nim = _get_nim_client()
@@ -307,7 +307,7 @@ def chief_orchestrate(
             temperature=temperature,
             thinking_budget=0,
             saved_chars=saved_chars,
-            timeout_s=7.5 if interactive else 20.0,
+            timeout_s=8.5 if interactive else 12.0,
         )
 
     def _try_nim() -> tuple[str, str] | None:
@@ -349,7 +349,7 @@ def chief_orchestrate(
             logger.warning("Requesty (%s) fallback: %s", req_model, exc)
         return None
 
-    order = (_try_gemini, _try_nim, _try_requesty) if interactive else (_try_requesty, _try_gemini, _try_nim)
+    order = (_try_nim, _try_gemini, _try_requesty) if interactive else (_try_nim, _try_requesty, _try_gemini)
     for fn in order:
         hit = fn()
         if hit is not None:

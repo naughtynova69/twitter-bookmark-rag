@@ -27,9 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -40,7 +40,7 @@ jobs:
 
       - name: Cache RustScrapling v0.2.0 binary
         id: cache-rscr
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/rscr
           key: rscr-v0.2.0-linux-x86_64
