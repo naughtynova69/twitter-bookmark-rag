@@ -35,7 +35,7 @@ class Settings:
     # NVIDIA NIM ($0 developer prototyping pool, ~40 RPM, no fixed RPD cap)
     NVIDIA_NIM_BASE_URL: str = os.getenv("NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
     NVIDIA_NIM_API_KEY: str = os.getenv("NVIDIA_NIM_API_KEY", "").strip()
-    NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "qwen/qwen4-35b-a3b").strip()
+    NVIDIA_NIM_MODEL: str = os.getenv("NVIDIA_NIM_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
     NVIDIA_NIM_FAST_MODEL: str = os.getenv("NVIDIA_NIM_FAST_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b").strip()
 
     # Google AI Studio ($0 no-billing: frontier Gemini 2.5/3.5/3.8 Flash + native multimodal)
